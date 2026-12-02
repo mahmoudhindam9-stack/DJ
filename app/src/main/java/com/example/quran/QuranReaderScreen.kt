@@ -583,14 +583,12 @@ private class QuranReaderRepository(private val appContext: Context) {
             }
             val bannerBottom550 = (bannerTop550 + 35.5f).coerceAtMost(542f)
 
-            val topImgY = (bannerTop550 / 550f) * 1620f
-            val bottomImgY = (bannerBottom550 / 550f) * 1620f
             SurahBannerBounds(
                 surahNumber = startVerse.surahNumber,
                 surahName = startVerse.surahName,
                 ayahCount = startVerse.surahVerseCount,
-                topNorm = ((topImgY - 14f) / 1610f).coerceIn(0f, 1f),
-                bottomNorm = ((bottomImgY - 14f) / 1610f).coerceIn(0f, 1f),
+                topNorm = QuranMushafGeometry.y550ToNorm(bannerTop550),
+                bottomNorm = QuranMushafGeometry.y550ToNorm(bannerBottom550),
                 hasBismillahBelow = hasBismillah
             )
         }
@@ -983,8 +981,8 @@ private fun FullPageMushafReplica(
                     if (size.width <= 0 || size.height <= 0) return@detectTapGestures
                     val normX = tapOffset.x / size.width.toFloat()
                     val normY = tapOffset.y / size.height.toFloat()
-                    val x343 = (((normX * 938f + 40f) - 51f) / 915f) * 343f
-                    val y550 = (((normY * 1610f + 14f) + 1f) / 1620f) * 550f
+                    val x343 = QuranMushafGeometry.normToX343(normX)
+                    val y550 = QuranMushafGeometry.normToY550(normY)
 
                     val hit = pageData.ayahGeometries.firstOrNull { geo ->
                         val poly = geo.polygon
@@ -1007,6 +1005,21 @@ private fun FullPageMushafReplica(
         if (bmp != null) {
             val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
             val redImageBitmap = remember(redBmp) { redBmp?.asImageBitmap() }
+            val activeUnderlineSegments = remember(pageData.pageNumber, pageData.ayahGeometries, activeAyahPair, bmp) {
+                val activeGeo = activeAyahPair?.let { (sNum, aNum) ->
+                    pageData.ayahGeometries.firstOrNull { it.surahNumber == sNum && it.ayahInSurah == aNum }
+                }
+                if (activeGeo != null && activeGeo.polygon.size >= 3) {
+                    val rawSegments = QuranMushafGeometry.extractActiveVerseUnderlineSegments(
+                        polygon = activeGeo.polygon,
+                        markerX = activeGeo.markerX,
+                        markerY = activeGeo.markerY
+                    )
+                    QuranMushafGeometry.snapSegmentsToBitmapBaselines(rawSegments, bmp)
+                } else {
+                    emptyList()
+                }
+            }
 
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val canvasW = size.width
@@ -1054,25 +1067,12 @@ private fun FullPageMushafReplica(
                     )
                 }
 
-                // 3. Synchronized Active Recited Ayah Underline (computed from verse polygon excluding verse marker)
-                val activeGeo = activeAyahPair?.let { (sNum, aNum) ->
-                    pageData.ayahGeometries.firstOrNull { it.surahNumber == sNum && it.ayahInSurah == aNum }
-                }
-                val activeUnderlineSegments = if (activeGeo != null && activeGeo.polygon.size >= 3) {
-                    QuranMushafGeometry.extractActiveVerseUnderlineSegments(
-                        polygon = activeGeo.polygon,
-                        markerX = activeGeo.markerX,
-                        markerY = activeGeo.markerY
-                    )
-                } else {
-                    emptyList()
-                }
-
-                // 4. Draw the High-Resolution 15-Line Madinah Mushaf Page Calligraphy (Cropped to Full Screen)
-                val srcLeft = (bmp.width * 40) / 1024
-                val srcRight = (bmp.width * 978) / 1024
-                val srcTop = (bmp.height * 14) / 1656
-                val srcBottom = (bmp.height * 1624) / 1656
+                // 3. Draw the High-Resolution 15-Line Madinah Mushaf Page Calligraphy
+                // Uses unified crop bounds with clean right-side breathing room across all 604 pages
+                val srcLeft = ((bmp.width * QuranMushafGeometry.CROP_LEFT_1024) / 1024f).toInt().coerceIn(0, bmp.width - 1)
+                val srcRight = ((bmp.width * QuranMushafGeometry.CROP_RIGHT_1024) / 1024f).toInt().coerceIn(srcLeft + 1, bmp.width)
+                val srcTop = ((bmp.height * QuranMushafGeometry.CROP_TOP_1656) / 1656f).toInt().coerceIn(0, bmp.height - 1)
+                val srcBottom = ((bmp.height * QuranMushafGeometry.CROP_BOTTOM_1656) / 1656f).toInt().coerceIn(srcTop + 1, bmp.height)
                 val srcOffset = IntOffset(srcLeft, srcTop)
                 val srcSize = IntSize((srcRight - srcLeft).coerceAtLeast(1), (srcBottom - srcTop).coerceAtLeast(1))
                 val dstSize = IntSize(canvasW.toInt().coerceAtLeast(1), canvasH.toInt().coerceAtLeast(1))
@@ -1102,11 +1102,11 @@ private fun FullPageMushafReplica(
                     // 5b. "اللَّهِ" inside every Bismillah line below a Surah banner
                     for (banner in pageData.surahBanners) {
                         if (banner.hasBismillahBelow) {
-                            val bismTop = banner.bottomNorm * canvasH + canvasH * 0.004f
-                            val bismBottom = bismTop + (35.5f / 550f) * canvasH
-                            // In the centered Bismillah calligraphy, "الله" sits just right of center (x343 = 176..226)
-                            val allahLeft = x343ToNorm(176f) * canvasW
-                            val allahRight = x343ToNorm(226f) * canvasW
+                            val bismTop = banner.bottomNorm * canvasH + canvasH * 0.012f
+                            val bismBottom = bismTop + (33.5f / 550f) * canvasH
+                            // In the centered Bismillah calligraphy, "اللَّهِ" sits just left of center (x343 = 140..167)
+                            val allahLeft = x343ToNorm(140f) * canvasW
+                            val allahRight = x343ToNorm(167f) * canvasW
                             redClipPath.addRect(Rect(allahLeft, bismTop, allahRight, bismBottom))
                         }
                     }
@@ -1126,8 +1126,8 @@ private fun FullPageMushafReplica(
                     val centerY = ((banner.topNorm + banner.bottomNorm) * 0.5f) * canvasH
                     val bHeight = (banner.bottomNorm - banner.topNorm) * canvasH
                     val circleRadius = (bHeight * 0.36f).coerceIn(16f, 34f)
-                    val leftCircleX = ((241f - 40f) / 938f) * canvasW
-                    val rightCircleX = ((776f - 40f) / 938f) * canvasW
+                    val leftCircleX = QuranMushafGeometry.imgX1024ToNorm(241f) * canvasW
+                    val rightCircleX = QuranMushafGeometry.imgX1024ToNorm(776f) * canvasW
 
                     drawSurahSideCircle(
                         center = Offset(rightCircleX, centerY),
@@ -1321,7 +1321,7 @@ private fun BoxWithConstraintsScope.AutoFitTextMushafFallback(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(

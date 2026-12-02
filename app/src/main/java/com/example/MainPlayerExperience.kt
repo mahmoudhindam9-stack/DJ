@@ -28,10 +28,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.navigation.NavHostController
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
@@ -769,6 +772,8 @@ fun QueueSheet(
     var message by remember { mutableStateOf<String?>(null) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var showExistingDialog by remember { mutableStateOf(false) }
+    var showDownloadSelectDialog by remember { mutableStateOf(false) }
+    var pendingDownloadSongs by remember { mutableStateOf<List<AudioItem>>(emptyList()) }
     var playlistName by remember { mutableStateOf("") }
 
     val onlineSongs = remember(controller.playlist.toList()) {
@@ -780,8 +785,16 @@ fun QueueSheet(
     val hasOnlineSongs = onlineSongs.isNotEmpty()
 
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        OnlineQueueDownloader.startBackgroundDownload(context, uri, onlineSongs)
+        val selectedToDownload = pendingDownloadSongs.ifEmpty { onlineSongs }
+        pendingDownloadSongs = emptyList()
+        if (uri == null || selectedToDownload.isEmpty()) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+        OnlineQueueDownloader.startDirectBackgroundDownload(context, uri, selectedToDownload)
     }
 
     suspend fun persistQueueItems() {
@@ -838,7 +851,11 @@ fun QueueSheet(
                     )
                 }
                 if (hasOnlineSongs || isDownloadingQueue) {
-                    Button(onClick = { if (!isDownloadingQueue) folderPicker.launch(null) }, enabled = !isDownloadingQueue) {
+                    Button(
+                        onClick = { if (!isDownloadingQueue) showDownloadSelectDialog = true },
+                        enabled = !isDownloadingQueue,
+                        modifier = Modifier.testTag("queue_download_list_button")
+                    ) {
                         Icon(Icons.Filled.Download, null)
                         Spacer(Modifier.width(5.dp))
                         Text(if (isDownloadingQueue) (if (isArabic) "جاري التنزيل..." else "Downloading...") else (if (isArabic) "تنزيل القائمة" else "Download List"))
@@ -942,6 +959,191 @@ fun QueueSheet(
             },
             confirmButton = { TextButton(onClick = { showExistingDialog = false }) { Text(if (isArabic) "إلغاء" else "Cancel") } }
         )
+    }
+
+    if (showDownloadSelectDialog && onlineSongs.isNotEmpty()) {
+        QueueDownloadSelectionDialog(
+            songs = onlineSongs,
+            isArabic = isArabic,
+            onDismiss = { showDownloadSelectDialog = false },
+            onSaveAndPickFolder = { selected ->
+                pendingDownloadSongs = selected
+                showDownloadSelectDialog = false
+                folderPicker.launch(null)
+            }
+        )
+    }
+}
+
+@Composable
+private fun QueueDownloadSelectionDialog(
+    songs: List<AudioItem>,
+    isArabic: Boolean,
+    onDismiss: () -> Unit,
+    onSaveAndPickFolder: (List<AudioItem>) -> Unit
+) {
+    val selectedKeys = remember(songs) {
+        mutableStateMapOf<String, Boolean>().apply {
+            songs.forEach { put(com.example.player.UnifiedPlaybackQueue.stableKey(it), true) }
+        }
+    }
+    val selectedCount = songs.count { selectedKeys[com.example.player.UnifiedPlaybackQueue.stableKey(it)] == true }
+    val allSelected = songs.isNotEmpty() && selectedCount == songs.size
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 520.dp)
+                .heightIn(max = 580.dp)
+                .testTag("queue_download_selection_dialog"),
+            shape = RoundedCornerShape(24.dp),
+            tonalElevation = 6.dp,
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 18.dp)
+            ) {
+                Text(
+                    text = if (isArabic) "تحديد المقاطع للتنزيل" else "Select Tracks to Download",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = if (isArabic) {
+                        "اختر المقاطع ثم اضغط حفظ لاختيار مجلد الحفظ ($selectedCount / ${songs.size})"
+                    } else {
+                        "Choose tracks then tap Save to pick a folder ($selectedCount / ${songs.size})"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .clickable {
+                            val nextVal = !allSelected
+                            songs.forEach { selectedKeys[com.example.player.UnifiedPlaybackQueue.stableKey(it)] = nextVal }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("queue_download_select_all_row"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = allSelected,
+                        onCheckedChange = { checked ->
+                            songs.forEach { selectedKeys[com.example.player.UnifiedPlaybackQueue.stableKey(it)] = checked }
+                        }
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (isArabic) "تحديد الكل (${songs.size})" else "Select All (${songs.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider()
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(min = 120.dp, max = 360.dp)
+                        .testTag("queue_download_selection_list"),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    contentPadding = PaddingValues(vertical = 6.dp)
+                ) {
+                    items(songs, key = { com.example.player.UnifiedPlaybackQueue.stableKey(it) }) { song ->
+                        val key = com.example.player.UnifiedPlaybackQueue.stableKey(song)
+                        val isChecked = selectedKeys[key] == true
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { selectedKeys[key] = !isChecked }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = isChecked,
+                                onCheckedChange = { selectedKeys[key] = it }
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = song.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isChecked) FontWeight.Medium else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (song.artist.isNotBlank()) {
+                                    Text(
+                                        text = song.artist,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+                Spacer(Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("queue_download_cancel_button")
+                    ) {
+                        Text(if (isArabic) "إلغاء" else "Cancel")
+                    }
+                    Button(
+                        onClick = {
+                            val chosen = songs.filter {
+                                selectedKeys[com.example.player.UnifiedPlaybackQueue.stableKey(it)] == true
+                            }
+                            if (chosen.isNotEmpty()) {
+                                onSaveAndPickFolder(chosen)
+                            }
+                        },
+                        enabled = selectedCount > 0,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("queue_download_save_button")
+                    ) {
+                        Icon(Icons.Filled.Save, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isArabic) "حفظ ($selectedCount)" else "Save ($selectedCount)")
+                    }
+                }
+            }
+        }
     }
 }
 

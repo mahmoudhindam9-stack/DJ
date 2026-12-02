@@ -1,6 +1,5 @@
 package com.example
 
-import android.app.AlertDialog
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.ContentResolver
@@ -10,12 +9,11 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
-import android.widget.CheckBox
-import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.example.model.AudioItem
 import com.example.onlinemusic.OnlineDownloadEngine
+import com.example.ui.locale.AppLanguageManager
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,11 +21,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.net.URI
 import java.net.URLConnection
 import java.util.Locale
-import kotlin.coroutines.resume
 
 /**
- * Downloads online songs from the active queue completely in the background
- * without freezing or blocking the user interface.
+ * Downloads selected online tracks from the active queue completely in the background
+ * directly after the user picks the target folder, without showing any blocking popup dialog.
  */
 object OnlineQueueDownloader {
     data class Result(val downloaded: Int, val skipped: Int, val failed: Int)
@@ -44,209 +41,176 @@ object OnlineQueueDownloader {
     private const val NOTIFICATION_CHANNEL_ID = "queue_downloads"
     private const val NOTIFICATION_ID = 5055
 
-    fun startBackgroundDownload(context: Context, treeUri: Uri, songs: List<AudioItem>) {
+    /**
+     * Immediately starts background downloading for [selectedSongs] into [treeUri].
+     * No secondary selection popup is shown — selection happens in Compose before picking the folder.
+     */
+    fun startDirectBackgroundDownload(context: Context, treeUri: Uri, selectedSongs: List<AudioItem>) {
         val appContext = context.applicationContext
-        val onlineSongs = songs.filter { isHttpSource(it.uri.toString()) }
+        val isArabic = AppLanguageManager.isArabic
+        val onlineSongs = selectedSongs.filter { isHttpSource(it.uri.toString()) }
         if (onlineSongs.isEmpty()) {
-            showToast(appContext, "لا توجد ملفات قابلة للتنزيل في قائمة الانتظار")
+            showToast(
+                appContext,
+                if (isArabic) "لا توجد ملفات قابلة للتنزيل في التحديد" else "No downloadable online tracks selected"
+            )
             return
         }
 
         if (_isDownloading.value) {
-            showToast(appContext, "يوجد تنزيل جاري بالفعل في الخلفية")
+            showToast(
+                appContext,
+                if (isArabic) "يوجد تنزيل جاري بالفعل في الخلفية" else "A background download is already in progress"
+            )
             return
         }
 
-        // Show song selection dialog on UI thread
-        selectSongs(context, onlineSongs) { selected ->
-            if (selected.isNullOrEmpty()) return@selectSongs
+        val total = onlineSongs.size
+        showToast(
+            appContext,
+            if (isArabic) "بدء تنزيل $total مقطع في الخلفية..." else "Starting background download ($total track(s))..."
+        )
+        _isDownloading.value = true
+        _downloadStatus.value = if (isArabic) {
+            "جاري التنزيل في الخلفية (0/$total)..."
+        } else {
+            "Downloading in background (0/$total)..."
+        }
 
-            showToast(appContext, "بدء تنزيل ${selected.size} مقاطع في الخلفية...")
-            _isDownloading.value = true
-            _downloadStatus.value = "جاري التنزيل في الخلفية (0/${selected.size})..."
+        activeJob?.cancel()
+        activeJob = downloadScope.launch {
+            val notificationManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            createNotificationChannel(notificationManager, isArabic)
 
-            activeJob?.cancel()
-            activeJob = downloadScope.launch {
-                val notificationManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                createNotificationChannel(notificationManager)
+            var downloaded = 0
+            var failed = 0
+            val resolver = appContext.contentResolver
 
-                var downloaded = 0
-                val skipped = songs.count { !isHttpSource(it.uri.toString()) }
-                var failed = 0
-                val resolver = appContext.contentResolver
+            try {
+                onlineSongs.forEachIndexed { index, song ->
+                    if (!isActive) return@forEachIndexed
+                    var documentUri: Uri? = null
+                    val songTitle = song.title.ifBlank { "Track ${index + 1}" }
+                    val currentStep = index + 1
 
-                val total = selected.size
-                try {
-                    selected.forEachIndexed { index, song ->
-                        if (!isActive) return@forEachIndexed
-                        var documentUri: Uri? = null
-                        val songTitle = song.title.ifBlank { "Track ${index + 1}" }
-
-                        _downloadStatus.value = "تنزيل (${index + 1}/$total): $songTitle"
-                        updateProgressNotification(
-                            appContext,
-                            notificationManager,
-                            title = "تنزيل قائمة الانتظار ($total/$index)",
-                            text = songTitle,
-                            progress = 0,
-                            max = 100,
-                            ongoing = true
-                        )
-
-                        try {
-                            val fileName = fileNameFor(song)
-                            findChildByName(resolver, treeUri, fileName)?.let { existing ->
-                                runCatching { DocumentsContract.deleteDocument(resolver, existing) }
-                            }
-
-                            val mime = URLConnection.guessContentTypeFromName(fileName) ?: "audio/mpeg"
-                            val treeDocumentId = DocumentsContract.getTreeDocumentId(treeUri)
-                                ?: error("مجلد الحفظ غير صالح")
-                            documentUri = DocumentsContract.createDocument(
-                                resolver,
-                                DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocumentId),
-                                mime,
-                                fileName
-                            ) ?: error("تعذر إنشاء الملف $fileName")
-
-                            val referer = refererFor(song.uri.toString())
-                            OnlineDownloadEngine.downloadToUri(
-                                rawUrl = song.uri.toString(),
-                                resolver = resolver,
-                                destination = documentUri,
-                                referer = referer,
-                                onProgress = { bytesWritten, totalBytes ->
-                                    val percent = if (totalBytes > 0) ((bytesWritten * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0
-                                    updateProgressNotification(
-                                        appContext,
-                                        notificationManager,
-                                        title = "تنزيل (${index + 1}/$total): $songTitle",
-                                        text = "$percent%",
-                                        progress = percent,
-                                        max = 100,
-                                        ongoing = true
-                                    )
-                                }
-                            )
-                            downloaded++
-                        } catch (e: Exception) {
-                            documentUri?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
-                            android.util.Log.w("OnlineQueueDownloader", "Download failed for ${song.title}", e)
-                            failed++
-                        }
+                    _downloadStatus.value = if (isArabic) {
+                        "تنزيل ($currentStep/$total): $songTitle"
+                    } else {
+                        "Downloading ($currentStep/$total): $songTitle"
                     }
-
-                    val completionMessage = "اكتمل التنزيل: تم تنزيل $downloaded، وفشل $failed"
-                    _downloadStatus.value = completionMessage
-                    showToast(appContext, completionMessage)
-
                     updateProgressNotification(
                         appContext,
                         notificationManager,
-                        title = "اكتمل تنزيل قائمة الانتظار",
-                        text = "تم تنزيل $downloaded مقطع بنجاح",
-                        progress = 100,
+                        title = if (isArabic) "تنزيل القائمة ($currentStep/$total)" else "Queue Download ($currentStep/$total)",
+                        text = songTitle,
+                        progress = 0,
                         max = 100,
-                        ongoing = false
+                        ongoing = true
                     )
-                } catch (t: Throwable) {
-                    if (t !is CancellationException) {
-                        val errMsg = "فشل تنزيل القائمة: ${t.message}"
-                        _downloadStatus.value = errMsg
-                        showToast(appContext, errMsg)
+
+                    try {
+                        val fileName = fileNameFor(song)
+                        findChildByName(resolver, treeUri, fileName)?.let { existing ->
+                            runCatching { DocumentsContract.deleteDocument(resolver, existing) }
+                        }
+
+                        val mime = URLConnection.guessContentTypeFromName(fileName) ?: "audio/mpeg"
+                        val treeDocumentId = DocumentsContract.getTreeDocumentId(treeUri)
+                            ?: error(if (isArabic) "مجلد الحفظ غير صالح" else "Invalid destination folder")
+                        documentUri = DocumentsContract.createDocument(
+                            resolver,
+                            DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocumentId),
+                            mime,
+                            fileName
+                        ) ?: error(if (isArabic) "تعذر إنشاء الملف $fileName" else "Failed to create file $fileName")
+
+                        val referer = refererFor(song.uri.toString())
+                        OnlineDownloadEngine.downloadToUri(
+                            rawUrl = song.uri.toString(),
+                            resolver = resolver,
+                            destination = documentUri,
+                            referer = referer,
+                            onProgress = { bytesWritten, totalBytes ->
+                                val percent = if (totalBytes > 0) {
+                                    ((bytesWritten * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                } else {
+                                    0
+                                }
+                                updateProgressNotification(
+                                    appContext,
+                                    notificationManager,
+                                    title = if (isArabic) {
+                                        "تنزيل ($currentStep/$total): $songTitle"
+                                    } else {
+                                        "Downloading ($currentStep/$total): $songTitle"
+                                    },
+                                    text = "$percent%",
+                                    progress = percent,
+                                    max = 100,
+                                    ongoing = true
+                                )
+                            }
+                        )
+                        downloaded++
+                    } catch (e: Exception) {
+                        documentUri?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
+                        android.util.Log.w("OnlineQueueDownloader", "Download failed for ${song.title}", e)
+                        failed++
                     }
-                } finally {
-                    _isDownloading.value = false
                 }
+
+                val completionMessage = if (isArabic) {
+                    if (failed == 0) "اكتمل التنزيل: تم حفظ $downloaded مقطع بنجاح"
+                    else "اكتمل التنزيل: تم تنزيل $downloaded، وفشل $failed"
+                } else {
+                    if (failed == 0) "Download complete: $downloaded track(s) saved"
+                    else "Download complete: $downloaded saved, $failed failed"
+                }
+                _downloadStatus.value = completionMessage
+                showToast(appContext, completionMessage)
+
+                updateProgressNotification(
+                    appContext,
+                    notificationManager,
+                    title = if (isArabic) "اكتمل تنزيل قائمة الانتظار" else "Queue Download Complete",
+                    text = if (isArabic) "تم تنزيل $downloaded مقطع بنجاح" else "$downloaded track(s) downloaded",
+                    progress = 100,
+                    max = 100,
+                    ongoing = false
+                )
+            } catch (t: Throwable) {
+                if (t !is CancellationException) {
+                    val errMsg = if (isArabic) "فشل تنزيل القائمة: ${t.message}" else "Queue download failed: ${t.message}"
+                    _downloadStatus.value = errMsg
+                    showToast(appContext, errMsg)
+                }
+            } finally {
+                _isDownloading.value = false
             }
         }
+    }
+
+    fun startBackgroundDownload(context: Context, treeUri: Uri, songs: List<AudioItem>) {
+        startDirectBackgroundDownload(context, treeUri, songs)
     }
 
     suspend fun download(context: Context, treeUri: Uri, songs: List<AudioItem>): Result {
-        startBackgroundDownload(context, treeUri, songs)
+        startDirectBackgroundDownload(context, treeUri, songs)
         return Result(0, 0, 0)
     }
 
-    private fun selectSongs(context: Context, songs: List<AudioItem>, onResult: (List<AudioItem>?) -> Unit) {
-        val checked = BooleanArray(songs.size) { true }
-
-        val box = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(24, 12, 24, 8)
-        }
-        val selectAll = CheckBox(context).apply {
-            text = "تحديد الكل (${songs.size})"
-            isChecked = true
-        }
-        box.addView(selectAll)
-
-        val list = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        songs.forEachIndexed { index, song ->
-            val check = CheckBox(context).apply {
-                text = song.title
-                isChecked = true
-                setOnCheckedChangeListener { _, value -> checked[index] = value }
-            }
-            list.addView(check)
-        }
-        box.addView(list)
-
-        selectAll.setOnCheckedChangeListener { _, value ->
-            songs.forEachIndexed { index, _ -> checked[index] = value }
-            for (i in 0 until list.childCount) {
-                val cb = list.getChildAt(i) as CheckBox
-                cb.setOnCheckedChangeListener(null)
-                cb.isChecked = value
-                cb.setOnCheckedChangeListener { _, checkedValue -> checked[i] = checkedValue }
-            }
-        }
-
-        var handled = false
-        val dialog = AlertDialog.Builder(context)
-            .setTitle("تنزيل من قائمة الانتظار")
-            .setMessage("اختر المقاطع المراد تنزيلها في الخلفية:")
-            .setView(box)
-            .setNegativeButton("إلغاء") { _, _ ->
-                if (!handled) { handled = true; onResult(null) }
-            }
-            .setPositiveButton("تنزيل في الخلفية", null)
-            .create()
-
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val result = songs.filterIndexed { index, _ -> checked[index] }
-                if (result.isEmpty()) {
-                    showToast(context, "الرجاء اختيار مقطع واحد على الأقل")
-                    return@setOnClickListener
-                }
-                if (!handled) {
-                    handled = true
-                    onResult(result)
-                }
-                dialog.dismiss()
-            }
-        }
-
-        dialog.setOnDismissListener {
-            if (!handled) {
-                handled = true
-                onResult(null)
-            }
-        }
-
-        dialog.show()
-    }
-
-    private fun createNotificationChannel(notificationManager: NotificationManager?) {
+    private fun createNotificationChannel(notificationManager: NotificationManager?, isArabic: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && notificationManager != null) {
             val channel = NotificationChannel(
                 NOTIFICATION_CHANNEL_ID,
-                "تنزيلات قائمة الانتظار",
+                if (isArabic) "تنزيلات قائمة الانتظار" else "Queue Downloads",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "إشعارات تنزيل ملفات الصوت في الخلفية"
+                description = if (isArabic) {
+                    "إشعارات تنزيل ملفات الصوت في الخلفية"
+                } else {
+                    "Background audio queue download notifications"
+                }
                 setShowBadge(false)
             }
             notificationManager.createNotificationChannel(channel)
