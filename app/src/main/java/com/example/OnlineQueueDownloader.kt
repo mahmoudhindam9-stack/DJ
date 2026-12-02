@@ -11,19 +11,14 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
-import androidx.work.getWorkInfosForUniqueWorkFlow
+import androidx.lifecycle.Observer
 import androidx.work.workDataOf
 import com.example.model.AudioItem
 import com.example.player.UnifiedPlaybackQueue
 import com.example.ui.locale.AppLanguageManager
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -50,8 +45,7 @@ object OnlineQueueDownloader {
     const val KEY_STATUS = "download_status"
 
     private const val TAG = "dj_queue_download"
-    private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var observationJob: Job? = null
+    @Volatile private var workInfoObserver: Observer<List<androidx.work.WorkInfo>>? = null
 
     private val _isDownloading = MutableStateFlow(false)
     val isDownloading: StateFlow<Boolean> = _isDownloading.asStateFlow()
@@ -70,40 +64,40 @@ object OnlineQueueDownloader {
 
     /** Observe persisted work state so the queue UI stays accurate after process recreation. */
     fun observe(context: Context) {
-        if (observationJob?.isActive == true) return
+        if (workInfoObserver != null) return
         val appContext = context.applicationContext
-        observationJob = downloadScope.launch {
-            WorkManager.getInstance(appContext)
-                .getWorkInfosForUniqueWorkFlow(UNIQUE_WORK_NAME)
-                .collect { infos ->
-                    val active = infos.firstOrNull { it.state == androidx.work.WorkInfo.State.RUNNING }
-                    val unfinished = infos.filter {
-                        it.state == androidx.work.WorkInfo.State.RUNNING ||
-                            it.state == androidx.work.WorkInfo.State.ENQUEUED ||
-                            it.state == androidx.work.WorkInfo.State.BLOCKED
-                    }
-                    _isDownloading.value = unfinished.isNotEmpty()
-                    val waiting = unfinished.firstOrNull {
-                        it.state == androidx.work.WorkInfo.State.ENQUEUED ||
-                            it.state == androidx.work.WorkInfo.State.BLOCKED
-                    }?.let { info ->
-                        val queuedTitle = info.inputData.getString(KEY_TITLE).orEmpty()
-                        val index = info.inputData.getInt(KEY_INDEX, 0)
-                        val count = info.inputData.getInt(KEY_TOTAL, 0)
-                        val arabic = info.inputData.getBoolean(KEY_IS_ARABIC, true)
-                        if (queuedTitle.isBlank()) null else if (arabic) {
-                            "في انتظار التنزيل ($index/$count): $queuedTitle"
-                        } else {
-                            "Waiting to download ($index/$count): $queuedTitle"
-                        }
-                    }
-                    _downloadStatus.value =
-                        active?.progress?.getString(KEY_STATUS)
-                            ?: waiting
-                            ?: infos.lastOrNull { it.state == androidx.work.WorkInfo.State.SUCCEEDED }
-                                ?.outputData?.getString(KEY_STATUS)
+        val observer = Observer<List<androidx.work.WorkInfo>> { infos ->
+            val active = infos.firstOrNull { it.state == androidx.work.WorkInfo.State.RUNNING }
+            val unfinished = infos.filter {
+                it.state == androidx.work.WorkInfo.State.RUNNING ||
+                    it.state == androidx.work.WorkInfo.State.ENQUEUED ||
+                    it.state == androidx.work.WorkInfo.State.BLOCKED
+            }
+            _isDownloading.value = unfinished.isNotEmpty()
+            val waiting = unfinished.firstOrNull {
+                it.state == androidx.work.WorkInfo.State.ENQUEUED ||
+                    it.state == androidx.work.WorkInfo.State.BLOCKED
+            }?.let { info ->
+                val queuedTitle = info.inputData.getString(KEY_TITLE).orEmpty()
+                val index = info.inputData.getInt(KEY_INDEX, 0)
+                val count = info.inputData.getInt(KEY_TOTAL, 0)
+                val arabic = info.inputData.getBoolean(KEY_IS_ARABIC, true)
+                if (queuedTitle.isBlank()) null else if (arabic) {
+                    "في انتظار التنزيل ($index/$count): $queuedTitle"
+                } else {
+                    "Waiting to download ($index/$count): $queuedTitle"
                 }
+            }
+            _downloadStatus.value =
+                active?.progress?.getString(KEY_STATUS)
+                    ?: waiting
+                    ?: infos.lastOrNull { it.state == androidx.work.WorkInfo.State.SUCCEEDED }
+                        ?.outputData?.getString(KEY_STATUS)
         }
+        workInfoObserver = observer
+        WorkManager.getInstance(appContext)
+            .getWorkInfosForUniqueWorkLiveData(UNIQUE_WORK_NAME)
+            .observeForever(observer)
     }
 
     /**
