@@ -85,7 +85,7 @@ object OnlineDownloadEngine {
 
                     if (total <= 0L) error("تم تنزيل ملف صوتي فارغ")
                     if (contentLength > 0L && total != contentLength) {
-                        error("اكتمل التنزيل بشكل غير صحيح ($total/$contentLength bytes)")
+                        throw IOException("Incomplete download ($total/$contentLength bytes)")
                     }
                     onProgress?.invoke(total, contentLength)
                     return@withContext total

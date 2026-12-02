@@ -1,6 +1,9 @@
 package com.example.quran
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -136,9 +139,29 @@ fun QuranScreen(
 
     val isArabic by com.example.ui.locale.AppLanguageManager.isArabicFlow.collectAsState()
 
+    var pendingQuranDownloadFolder by remember { mutableStateOf<Uri?>(null) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pending = pendingDownload
+        val folder = pendingQuranDownloadFolder
+        pendingDownload = null
+        pendingQuranDownloadFolder = null
+        if (granted && pending != null && folder != null) {
+            OnlineQueueDownloader.startDirectBackgroundDownload(context, folder, listOf(pending))
+            message = if (isArabic) "تمت إضافة السورة إلى التنزيل في الخلفية" else "Surah added to background downloads"
+        } else if (!granted) {
+            message = if (isArabic) {
+                "اسمح بإشعارات التطبيق لمتابعة التنزيل، ثم أعد المحاولة"
+            } else {
+                "Allow app notifications to track the download, then try again"
+            }
+        }
+    }
+
     val downloadFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val pending = pendingDownload
-        pendingDownload = null
         if (uri != null && pending != null) {
             runCatching {
                 context.contentResolver.takePersistableUriPermission(
@@ -146,11 +169,23 @@ fun QuranScreen(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
             }.onSuccess {
-                OnlineQueueDownloader.startDirectBackgroundDownload(context, uri, listOf(pending))
-                message = if (isArabic) "تمت إضافة السورة إلى التنزيل في الخلفية" else "Surah added to background downloads"
+                if (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    pendingQuranDownloadFolder = uri
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    pendingDownload = null
+                    OnlineQueueDownloader.startDirectBackgroundDownload(context, uri, listOf(pending))
+                    message = if (isArabic) "تمت إضافة السورة إلى التنزيل في الخلفية" else "Surah added to background downloads"
+                }
             }.onFailure { error ->
+                pendingDownload = null
                 message = error.message ?: if (isArabic) "تعذر الوصول إلى مجلد الحفظ" else "Unable to access destination folder"
             }
+        } else {
+            pendingDownload = null
         }
     }
 

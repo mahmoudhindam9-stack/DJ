@@ -774,7 +774,26 @@ fun QueueSheet(
     var showExistingDialog by remember { mutableStateOf(false) }
     var showDownloadSelectDialog by remember { mutableStateOf(false) }
     var pendingDownloadSongs by remember { mutableStateOf<List<AudioItem>>(emptyList()) }
+    var pendingDownloadFolder by remember { mutableStateOf<Uri?>(null) }
     var playlistName by remember { mutableStateOf("") }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val folder = pendingDownloadFolder
+        val selected = pendingDownloadSongs
+        pendingDownloadFolder = null
+        pendingDownloadSongs = emptyList()
+        if (granted && folder != null && selected.isNotEmpty()) {
+            OnlineQueueDownloader.startDirectBackgroundDownload(context, folder, selected)
+        } else if (!granted) {
+            message = if (isArabic) {
+                "اسمح بإشعارات التطبيق حتى تتابع التنزيل من شريط الإشعارات، ثم أعد المحاولة"
+            } else {
+                "Allow app notifications to track downloads, then try again"
+            }
+        }
+    }
 
     LaunchedEffect(context) {
         OnlineQueueDownloader.observe(context)
@@ -795,7 +814,16 @@ fun QueueSheet(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
         }
-        OnlineQueueDownloader.startDirectBackgroundDownload(context, uri, selectedToDownload)
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDownloadSongs = selectedToDownload
+            pendingDownloadFolder = uri
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            OnlineQueueDownloader.startDirectBackgroundDownload(context, uri, selectedToDownload)
+        }
     }
 
     suspend fun persistQueueItems() {

@@ -350,7 +350,7 @@ class QueueDownloadWorker(
             .ifBlank { "Audio file" }
         val clean = rawBase
             .replace(Regex("[\\\\/:*?\\\"<>|]"), "_")
-            .replace(Regex("\\\\s+"), " ")
+            .replace(Regex("\\s+"), " ")
             .trim()
             .take(112)
             .ifBlank { "Audio file" }
