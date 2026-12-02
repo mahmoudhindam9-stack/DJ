@@ -74,20 +74,17 @@ object OnlineQueueDownloader {
                     it.state == androidx.work.WorkInfo.State.BLOCKED
             }
             _isDownloading.value = unfinished.isNotEmpty()
-            val waiting = unfinished.firstOrNull {
+            val hasWaitingWork = unfinished.any {
                 it.state == androidx.work.WorkInfo.State.ENQUEUED ||
                     it.state == androidx.work.WorkInfo.State.BLOCKED
-            }?.let { info ->
-                val queuedTitle = info.inputData.getString(KEY_TITLE).orEmpty()
-                val index = info.inputData.getInt(KEY_INDEX, 0)
-                val count = info.inputData.getInt(KEY_TOTAL, 0)
-                val arabic = info.inputData.getBoolean(KEY_IS_ARABIC, true)
-                if (queuedTitle.isBlank()) null else if (arabic) {
-                    "في انتظار التنزيل ($index/$count): $queuedTitle"
-                } else {
-                    "Waiting to download ($index/$count): $queuedTitle"
-                }
             }
+            val waiting = if (hasWaitingWork) {
+                if (AppLanguageManager.isArabic) {
+                    "في انتظار الملف التالي أو عودة الاتصال بالإنترنت..."
+                } else {
+                    "Waiting for the next file or for the internet connection..."
+                }
+            } else null
             _downloadStatus.value =
                 active?.progress?.getString(KEY_STATUS)
                     ?: waiting
