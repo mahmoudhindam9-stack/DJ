@@ -808,11 +808,19 @@ fun QueueSheet(
         val selectedToDownload = pendingDownloadSongs.ifEmpty { onlineSongs }
         pendingDownloadSongs = emptyList()
         if (uri == null || selectedToDownload.isEmpty()) return@rememberLauncherForActivityResult
-        runCatching {
+        val permissionPersisted = runCatching {
             context.contentResolver.takePersistableUriPermission(
                 uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
+        }.isSuccess
+        if (!permissionPersisted) {
+            message = if (isArabic) {
+                "تعذر حفظ صلاحية مجلد التنزيل. اختر المجلد مرة أخرى واسمح بالوصول إليه"
+            } else {
+                "Could not retain access to the download folder. Please select it again and grant access"
+            }
+            return@rememberLauncherForActivityResult
         }
         if (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
