@@ -776,11 +776,12 @@ fun QueueSheet(
     var pendingDownloadSongs by remember { mutableStateOf<List<AudioItem>>(emptyList()) }
     var playlistName by remember { mutableStateOf("") }
 
+    LaunchedEffect(context) {
+        OnlineQueueDownloader.observe(context)
+    }
+
     val onlineSongs = remember(controller.playlist.toList()) {
-        controller.playlist.filter {
-            val source = it.uri.toString()
-            (source.startsWith("http://") || source.startsWith("https://")) && it.album != "Live Radio"
-        }
+        controller.playlist.filter(OnlineQueueDownloader::isDownloadable)
     }
     val hasOnlineSongs = onlineSongs.isNotEmpty()
 
@@ -1010,7 +1011,7 @@ private fun QueueDownloadSelectionDialog(
                     .padding(horizontal = 20.dp, vertical = 18.dp)
             ) {
                 Text(
-                    text = if (isArabic) "تحديد المقاطع للتنزيل" else "Select Tracks to Download",
+                    text = if (isArabic) "تحديد المقاطع والسور للتنزيل" else "Select Tracks and Surahs to Download",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -1018,9 +1019,9 @@ private fun QueueDownloadSelectionDialog(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = if (isArabic) {
-                        "اختر المقاطع ثم اضغط حفظ لاختيار مجلد الحفظ ($selectedCount / ${songs.size})"
+                        "اختر المقاطع أو السور ثم اضغط حفظ لاختيار مجلد الحفظ ($selectedCount / ${songs.size})"
                     } else {
-                        "Choose tracks then tap Save to pick a folder ($selectedCount / ${songs.size})"
+                        "Choose tracks or Quran surahs, then tap Save to pick a folder ($selectedCount / ${songs.size})"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
