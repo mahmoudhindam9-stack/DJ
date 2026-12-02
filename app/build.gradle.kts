@@ -108,6 +108,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.logging.interceptor)
   implementation(libs.okhttp)
+  implementation("androidx.work:work-runtime-ktx:2.12.0")
   // implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
   implementation("androidx.media3:media3-exoplayer:1.4.1")
   implementation("androidx.media3:media3-exoplayer-hls:1.4.1")

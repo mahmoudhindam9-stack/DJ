@@ -1,5 +1,9 @@
 package com.example.quran
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import com.example.QueueSheet
+import com.example.OnlineQueueDownloader
 import com.example.model.AudioItem
 import com.example.model.Playlist
 import com.example.player.AudioPlayerController
@@ -128,20 +133,59 @@ fun QuranScreen(
     var query by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var pendingDownload by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingDownload by remember { mutableStateOf<AudioItem?>(null) }
     var showQueue by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
 
     val isArabic by com.example.ui.locale.AppLanguageManager.isArabicFlow.collectAsState()
 
-    val downloadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/mpeg")) { uri ->
+    var pendingQuranDownloadFolder by remember { mutableStateOf<Uri?>(null) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
         val pending = pendingDownload
+        val folder = pendingQuranDownloadFolder
         pendingDownload = null
-        if (uri != null && pending != null) scope.launch {
-            message = if (isArabic) "جاري تنزيل " + pending.first else "Downloading " + pending.first
-            runCatching { repository.download(pending.second, context.contentResolver, uri) }
-                .onSuccess { message = if (isArabic) "تم تنزيل السورة بنجاح" else "Surah downloaded successfully" }
-                .onFailure { message = it.message ?: (if (isArabic) "فشل تنزيل السورة" else "Failed to download Surah") }
+        pendingQuranDownloadFolder = null
+        if (granted && pending != null && folder != null) {
+            OnlineQueueDownloader.startDirectBackgroundDownload(context, folder, listOf(pending))
+            message = if (isArabic) "تمت إضافة السورة إلى التنزيل في الخلفية" else "Surah added to background downloads"
+        } else if (!granted) {
+            message = if (isArabic) {
+                "اسمح بإشعارات التطبيق لمتابعة التنزيل، ثم أعد المحاولة"
+            } else {
+                "Allow app notifications to track the download, then try again"
+            }
+        }
+    }
+
+    val downloadFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val pending = pendingDownload
+        if (uri != null && pending != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }.onSuccess {
+                if (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    pendingQuranDownloadFolder = uri
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    pendingDownload = null
+                    OnlineQueueDownloader.startDirectBackgroundDownload(context, uri, listOf(pending))
+                    message = if (isArabic) "تمت إضافة السورة إلى التنزيل في الخلفية" else "Surah added to background downloads"
+                }
+            }.onFailure { error ->
+                pendingDownload = null
+                message = error.message ?: if (isArabic) "تعذر الوصول إلى مجلد الحفظ" else "Unable to access destination folder"
+            }
+        } else {
+            pendingDownload = null
         }
     }
 
@@ -265,8 +309,8 @@ fun QuranScreen(
                                     Icon(Icons.AutoMirrored.Filled.PlaylistAdd, if (isArabic) "إضافة للقائمة" else "Add to queue")
                                 }
                                 IconButton(onClick = {
-                                    pendingDownload = quranSurahNames[surah - 1] to audioUrl(moshaf, surah)
-                                    downloadLauncher.launch(quranSurahNames[surah - 1] + ".mp3")
+                                    pendingDownload = item
+                                    downloadFolderLauncher.launch(null)
                                 }) { Icon(Icons.Filled.Download, if (isArabic) "تنزيل" else "Download") }
                             }
                         }

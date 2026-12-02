@@ -774,13 +774,33 @@ fun QueueSheet(
     var showExistingDialog by remember { mutableStateOf(false) }
     var showDownloadSelectDialog by remember { mutableStateOf(false) }
     var pendingDownloadSongs by remember { mutableStateOf<List<AudioItem>>(emptyList()) }
+    var pendingDownloadFolder by remember { mutableStateOf<Uri?>(null) }
     var playlistName by remember { mutableStateOf("") }
 
-    val onlineSongs = remember(controller.playlist.toList()) {
-        controller.playlist.filter {
-            val source = it.uri.toString()
-            (source.startsWith("http://") || source.startsWith("https://")) && it.album != "Live Radio"
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val folder = pendingDownloadFolder
+        val selected = pendingDownloadSongs
+        pendingDownloadFolder = null
+        pendingDownloadSongs = emptyList()
+        if (granted && folder != null && selected.isNotEmpty()) {
+            OnlineQueueDownloader.startDirectBackgroundDownload(context, folder, selected)
+        } else if (!granted) {
+            message = if (isArabic) {
+                "اسمح بإشعارات التطبيق حتى تتابع التنزيل من شريط الإشعارات، ثم أعد المحاولة"
+            } else {
+                "Allow app notifications to track downloads, then try again"
+            }
         }
+    }
+
+    LaunchedEffect(context) {
+        OnlineQueueDownloader.observe(context)
+    }
+
+    val onlineSongs = remember(controller.playlist.toList()) {
+        controller.playlist.filter(OnlineQueueDownloader::isDownloadable)
     }
     val hasOnlineSongs = onlineSongs.isNotEmpty()
 
@@ -788,13 +808,30 @@ fun QueueSheet(
         val selectedToDownload = pendingDownloadSongs.ifEmpty { onlineSongs }
         pendingDownloadSongs = emptyList()
         if (uri == null || selectedToDownload.isEmpty()) return@rememberLauncherForActivityResult
-        runCatching {
+        val permissionPersisted = runCatching {
             context.contentResolver.takePersistableUriPermission(
                 uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
+        }.isSuccess
+        if (!permissionPersisted) {
+            message = if (isArabic) {
+                "تعذر حفظ صلاحية مجلد التنزيل. اختر المجلد مرة أخرى واسمح بالوصول إليه"
+            } else {
+                "Could not retain access to the download folder. Please select it again and grant access"
+            }
+            return@rememberLauncherForActivityResult
         }
-        OnlineQueueDownloader.startDirectBackgroundDownload(context, uri, selectedToDownload)
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDownloadSongs = selectedToDownload
+            pendingDownloadFolder = uri
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            OnlineQueueDownloader.startDirectBackgroundDownload(context, uri, selectedToDownload)
+        }
     }
 
     suspend fun persistQueueItems() {
@@ -1010,7 +1047,7 @@ private fun QueueDownloadSelectionDialog(
                     .padding(horizontal = 20.dp, vertical = 18.dp)
             ) {
                 Text(
-                    text = if (isArabic) "تحديد المقاطع للتنزيل" else "Select Tracks to Download",
+                    text = if (isArabic) "تحديد المقاطع والسور للتنزيل" else "Select Tracks and Surahs to Download",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -1018,9 +1055,9 @@ private fun QueueDownloadSelectionDialog(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = if (isArabic) {
-                        "اختر المقاطع ثم اضغط حفظ لاختيار مجلد الحفظ ($selectedCount / ${songs.size})"
+                        "اختر المقاطع أو السور ثم اضغط حفظ لاختيار مجلد الحفظ ($selectedCount / ${songs.size})"
                     } else {
-                        "Choose tracks then tap Save to pick a folder ($selectedCount / ${songs.size})"
+                        "Choose tracks or Quran surahs, then tap Save to pick a folder ($selectedCount / ${songs.size})"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -7,6 +7,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
@@ -84,7 +85,7 @@ object OnlineDownloadEngine {
 
                     if (total <= 0L) error("تم تنزيل ملف صوتي فارغ")
                     if (contentLength > 0L && total != contentLength) {
-                        error("اكتمل التنزيل بشكل غير صحيح ($total/$contentLength bytes)")
+                        throw IOException("Incomplete download ($total/$contentLength bytes)")
                     }
                     onProgress?.invoke(total, contentLength)
                     return@withContext total
@@ -109,5 +110,5 @@ object OnlineDownloadEngine {
         }
     }
 
-    private class TransientDownloadException(message: String) : Exception(message)
+    private class TransientDownloadException(message: String) : IOException(message)
 }
