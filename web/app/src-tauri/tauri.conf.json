@@ -30,9 +30,9 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["deb"],
     "icon": [
-      "../public/icon.jpg"
+      "../public/pwa-512x512.png"
     ]
   }
 }
