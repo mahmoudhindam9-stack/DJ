@@ -1,0 +1,13 @@
+{
+  "app": {
+    "windows": []
+  },
+  "bundle": {
+    "resources": {
+      "../scripts/": "dj-app/scripts/",
+      "../dist/": "dj-app/dist/",
+      "../package.json": "dj-app/package.json",
+      "../node-runtime/": "dj-app/node-runtime/"
+    }
+  }
+}
