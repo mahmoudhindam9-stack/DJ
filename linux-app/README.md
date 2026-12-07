@@ -18,6 +18,10 @@ The original Android application under `app/` remains independent and unchanged.
 - Linux microphone device discovery, monitoring, echo and WAV recording.
 - Arabic/English interface.
 
+## Automated build validation
+
+This source tree is also verified by the dedicated DJ Android-to-Linux GitHub Actions workflow.
+
 ## Build on Linux
 
 Use JDK 21 or newer, then run from the repository root:
