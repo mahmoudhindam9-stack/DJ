@@ -137,7 +137,7 @@ jobs:
           test "$ARCH" = "amd64"
           sudo apt-get install -y "$DEB"
           set +e
-          timeout --signal=TERM --kill-after=3s 18s xvfb-run -a dj-desktop-android-port 2>&1 | tee "$RUNNER_TEMP/dj-linux-smoke.log"
+          xvfb-run -a timeout --signal=TERM --kill-after=3s 18s dj-desktop-android-port 2>&1 | tee "$RUNNER_TEMP/dj-linux-smoke.log"
           SMOKE_STATUS=${PIPESTATUS[0]}
           set -e
           if [ "$SMOKE_STATUS" -ne 124 ] && [ "$SMOKE_STATUS" -ne 0 ]; then
