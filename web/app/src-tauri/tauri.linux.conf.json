@@ -8,6 +8,13 @@
       "../dist/": "dj-app/dist/",
       "../package.json": "dj-app/package.json",
       "../node-runtime/": "dj-app/node-runtime/"
+    },
+    "linux": {
+      "deb": {
+        "depends": [
+          "libatomic1"
+        ]
+      }
     }
   }
 }
