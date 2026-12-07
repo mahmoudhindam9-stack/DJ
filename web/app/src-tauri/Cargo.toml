@@ -1,6 +1,6 @@
 [package]
 name = "dj-desktop"
-version = "3.14.5"
+version = "3.14.6"
 description = "DJ Desktop - Advanced DJ Mixer, Music Player, Equalizer & Karaoke Studio"
 authors = ["DJ Desktop Team"]
 edition = "2021"

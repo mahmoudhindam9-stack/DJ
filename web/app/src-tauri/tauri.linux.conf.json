@@ -6,13 +6,13 @@
     "resources": {
       "../scripts/": "dj-app/scripts/",
       "../dist/": "dj-app/dist/",
-      "../package.json": "dj-app/package.json",
-      "../node-runtime/": "dj-app/node-runtime/"
+      "../package.json": "dj-app/package.json"
     },
     "linux": {
       "deb": {
         "depends": [
-          "libatomic1"
+          "libatomic1",
+          "nodejs (>= 18.0.0)"
         ]
       }
     }
