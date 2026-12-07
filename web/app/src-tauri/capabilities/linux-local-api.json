@@ -1,0 +1,29 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "linux-local-api",
+  "description": "Allow the local DJ desktop server origin to access the native Tauri APIs on Linux",
+  "platforms": [
+    "linux"
+  ],
+  "windows": [
+    "main",
+    "dj-control-panel"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:*"
+    ]
+  },
+  "permissions": [
+    "core:default",
+    "shell:allow-open",
+    "dialog:default",
+    "fs:default",
+    "core:webview:allow-create-webview-window",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
+    "fs:allow-write-file",
+    "fs:allow-exists"
+  ]
+}
