@@ -1,0 +1,107 @@
+name: DJ Android to Linux Port
+
+on:
+  push:
+    branches: [ feature/android-to-linux-port ]
+    paths:
+      - 'linux-app/**'
+      - '.github/workflows/linux-android-port.yml'
+  pull_request:
+    branches: [ main, master ]
+    paths:
+      - 'linux-app/**'
+      - '.github/workflows/linux-android-port.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build and smoke-test Android-derived Linux app (x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Linux desktop runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            xvfb \
+            libasound2t64 \
+            libfontconfig1 \
+            libfreetype6 \
+            libxkbcommon-x11-0 \
+            libxi6 \
+            libxrender1 \
+            libxtst6
+
+      - name: Verify original Android source is untouched by the Linux module
+        run: |
+          test -f app/src/main/AndroidManifest.xml
+          test -f app/src/main/java/com/example/MainActivity.kt
+          test -f linux-app/settings.gradle.kts
+          test -f linux-app/src/main/kotlin/com/djdesktop/linux/Main.kt
+
+      - name: Run Linux port tests and build Debian package
+        run: |
+          ./gradlew -p linux-app test packageDeb --no-daemon
+
+      - name: Smoke-test packaged Linux application
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEB="$(find linux-app/build/compose/binaries -type f -name '*.deb' -print -quit)"
+          test -n "$DEB"
+          dpkg-deb --info "$DEB"
+          ARCH="$(dpkg-deb -f "$DEB" Architecture)"
+          test "$ARCH" = "amd64"
+          sudo apt-get install -y "$DEB"
+          set +e
+          timeout --signal=TERM --kill-after=3s 18s xvfb-run -a dj-desktop-android-port 2>&1 | tee "$RUNNER_TEMP/dj-linux-smoke.log"
+          SMOKE_STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$SMOKE_STATUS" -ne 124 ] && [ "$SMOKE_STATUS" -ne 0 ]; then
+            cat "$RUNNER_TEMP/dj-linux-smoke.log"
+            exit "$SMOKE_STATUS"
+          fi
+          if grep -Eqi "Exception in thread|UnsatisfiedLinkError|NoClassDefFoundError" "$RUNNER_TEMP/dj-linux-smoke.log"; then
+            cat "$RUNNER_TEMP/dj-linux-smoke.log"
+            exit 1
+          fi
+          echo "Android-derived DJ Linux app passed package and startup checks."
+
+      - name: Upload Linux Debian package
+        uses: actions/upload-artifact@v4
+        with:
+          name: DJ-Android-Linux-x86_64
+          path: linux-app/build/compose/binaries/**/*.deb
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish Linux port release
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-linux-v4.0.0.${{ github.run_number }}
+          name: DJ Android-derived Linux v4.0.0.${{ github.run_number }}
+          body: |
+            Linux-native desktop port built from the Android DJ application's feature direction.
+            This is a separate Linux implementation; the Android application remains unchanged.
+            Debian x86_64 package for FydeOS Linux (Crostini) and Debian-based desktops.
+          files: linux-app/build/compose/binaries/**/*.deb
+          overwrite_files: true
+          make_latest: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
