@@ -32,7 +32,7 @@
     "active": true,
     "targets": ["deb"],
     "icon": [
-      "../public/pwa-512x512.png"
+      "../public/pwa-maskable-512x512.png"
     ]
   }
 }
