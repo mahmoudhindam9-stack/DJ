@@ -19,7 +19,7 @@ permissions:
 jobs:
   build-linux:
     name: Build and smoke-test Android-derived Linux app (x86_64)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
       - name: Checkout
@@ -39,7 +39,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             xvfb \
-            libasound2t64 \
+            libasound2 \
             libfontconfig1 \
             libfreetype6 \
             libxkbcommon-x11-0 \
@@ -65,12 +65,79 @@ jobs:
           DEB="$(find linux-app/build/compose/binaries -type f -name '*.deb' -print -quit)"
           test -n "$DEB"
           DEB="$(realpath "$DEB")"
+          PACKAGE_ROOT="$(mktemp -d)"
+          dpkg-deb --raw-extract "$DEB" "$PACKAGE_ROOT"
+          python3 - "$PACKAGE_ROOT/DEBIAN/preinst" <<'PY'
+          from pathlib import Path
+          import sys
+
+          script = Path(sys.argv[1])
+          if script.exists():
+              current = script.read_text()
+              marker = "# Create XDG menu directories for minimal FydeOS/Crostini containers."
+              if marker not in current:
+                  lines = current.splitlines()
+                  lines[1:1] = [marker, "mkdir -p /etc/xdg/menus /etc/xdg/menus/applications-merged /usr/share/applications /usr/share/desktop-directories"]
+                  script.write_text("\n".join(lines) + "\n")
+          PY
+          APP_LAUNCHER="$(find "$PACKAGE_ROOT/opt" -type f -executable -path '*/bin/*' ! -name java ! -name keytool ! -name jpackage -print -quit || true)"
+          if [ -z "$APP_LAUNCHER" ]; then
+            echo "No application launcher was found inside the Debian package."
+            find "$PACKAGE_ROOT" -maxdepth 6 -type f -executable -print
+            exit 1
+          fi
+          APP_LAUNCHER="${APP_LAUNCHER#"$PACKAGE_ROOT"}"
+          python3 - "$PACKAGE_ROOT/DEBIAN/postinst" "$PACKAGE_ROOT/DEBIAN/prerm" "$APP_LAUNCHER" <<'PY'
+          from pathlib import Path
+          import shlex
+          import sys
+
+          postinst = Path(sys.argv[1])
+          prerm = Path(sys.argv[2])
+          launcher = sys.argv[3]
+          marker = "# Provide a stable launcher command for FydeOS/Crostini."
+
+          def insert_before_exit(script: Path, lines_to_add: list[str], marker_text: str) -> None:
+              if not script.exists():
+                  raise SystemExit(f"Missing Debian maintainer script: {script}")
+              lines = script.read_text().splitlines()
+              if any(marker_text in line for line in lines):
+                  return
+              exit_positions = [i for i, line in enumerate(lines) if line.strip() == "exit 0"]
+              insert_at = exit_positions[-1] if exit_positions else len(lines)
+              lines[insert_at:insert_at] = lines_to_add
+              script.write_text("\n".join(lines) + "\n")
+
+          insert_before_exit(
+              postinst,
+              [
+                  marker,
+                  "mkdir -p /usr/local/bin",
+                  f"ln -sfn {shlex.quote(launcher)} /usr/local/bin/dj-desktop-android-port",
+              ],
+              marker,
+          )
+          insert_before_exit(
+              prerm,
+              [
+                  "# Remove the stable FydeOS/Crostini launcher command.",
+                  "rm -f /usr/local/bin/dj-desktop-android-port",
+              ],
+              "# Remove the stable FydeOS/Crostini launcher command.",
+          )
+          PY
+          PATCHED_DEB="${DEB%.deb}.patched.deb"
+          dpkg-deb --build --root-owner-group "$PACKAGE_ROOT" "$PATCHED_DEB"
+          mv "$PATCHED_DEB" "$DEB"
+          rm -rf "$PACKAGE_ROOT"
           dpkg-deb --info "$DEB"
+          DEPENDS="$(dpkg-deb -f "$DEB" Depends)"
+          if grep -Eqi "t64" <<< "$DEPENDS"; then echo "Unexpected t64 dependency in Debian package: $DEPENDS"; exit 1; fi
           ARCH="$(dpkg-deb -f "$DEB" Architecture)"
           test "$ARCH" = "amd64"
           sudo apt-get install -y "$DEB"
           set +e
-          timeout --signal=TERM --kill-after=3s 18s xvfb-run -a dj-desktop-android-port 2>&1 | tee "$RUNNER_TEMP/dj-linux-smoke.log"
+          xvfb-run -a timeout --signal=TERM --kill-after=3s 18s dj-desktop-android-port 2>&1 | tee "$RUNNER_TEMP/dj-linux-smoke.log"
           SMOKE_STATUS=${PIPESTATUS[0]}
           set -e
           if [ "$SMOKE_STATUS" -ne 124 ] && [ "$SMOKE_STATUS" -ne 0 ]; then
