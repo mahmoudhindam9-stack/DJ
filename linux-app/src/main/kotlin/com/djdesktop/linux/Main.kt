@@ -743,7 +743,7 @@ private fun EqualizerPage(isArabic: Boolean) {
                 Text(if (isArabic) "تشغيل" else "Enabled", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                 Switch(checked = enabled, onCheckedChange = {
                     enabled = it
-                    DesktopEqualizerState.setEnabled(it)
+                    DesktopEqualizerState.updateEnabled(it)
                 })
             }
         }
