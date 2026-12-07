@@ -2,7 +2,7 @@ name: DJ Android to Linux Port
 
 on:
   push:
-    branches: [ feature/android-to-linux-port ]
+    branches: [ main, master ]
     paths:
       - 'linux-app/**'
       - '.github/workflows/linux-android-port.yml'
