@@ -96,7 +96,7 @@ jobs:
             echo "The packaged desktop app has unresolved shared libraries." >&2
             exit 1
           fi
-          sudo apt-get install -y "$DEB"
+          sudo apt install -y "$DEB"
           set +e
           timeout --signal=TERM 12s xvfb-run -a dbus-run-session -- dj-desktop 2>&1 | tee "$RUNNER_TEMP/dj-desktop-smoke.log"
           SMOKE_STATUS=${PIPESTATUS[0]}
