@@ -1027,7 +1027,7 @@ export const App: React.FC = () => {
           return;
         }
         const panel = new WebviewWindow('dj-control-panel', {
-          url: '/?control=1',
+          url: window.location.origin + '/?control=1',
           title: 'DJ Control Center',
           width: 390,
           height: 780,
