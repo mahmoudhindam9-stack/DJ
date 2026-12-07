@@ -70,12 +70,12 @@ jobs:
           test -f web/app/src-tauri/src/lib.rs
           test -f web/app/src-tauri/src/main.rs
           test -f web/app/src-tauri/tauri.conf.json
-          test -f web/app/public/pwa-512x512.png
+          test -f web/app/public/pwa-maskable-512x512.png
           node -e "const p=require('./web/app/package.json'); const c=require('./web/app/src-tauri/tauri.conf.json'); if (p.version !== c.version) throw new Error('package.json and Tauri version differ'); console.log('DJ Desktop version:', p.version);"
 
       - name: Build native Debian package
         working-directory: web/app
-        run: npx tauri build --bundles deb --verbose
+        run: npm run build:linux
 
       - name: Verify and smoke-test Debian package
         shell: bash
@@ -83,6 +83,7 @@ jobs:
           set -euo pipefail
           DEB="$(find web/app/src-tauri/target/release/bundle/deb -maxdepth 1 -type f -name '*.deb' -print -quit)"
           test -n "$DEB"
+          DEB="$(realpath "$DEB")"
           dpkg-deb --info "$DEB"
           ARCH="$(dpkg-deb -f "$DEB" Architecture)"
           test "$ARCH" = "amd64"
@@ -91,6 +92,16 @@ jobs:
           test -d "$STAGE/usr/share/applications"
           test -d "$STAGE/usr/share/icons"
           test -x "$STAGE/usr/bin/dj-desktop"
+          RESOURCE_ROOT="$STAGE/usr/lib/dj-desktop/resources/dj-app"
+          test -f "$RESOURCE_ROOT/scripts/server.js"
+          test -f "$RESOURCE_ROOT/dist/index.html"
+          test -x "$RESOURCE_ROOT/node-runtime/bin/node"
+          "$RESOURCE_ROOT/node-runtime/bin/node" --version
+          ldd "$RESOURCE_ROOT/node-runtime/bin/node" | tee "$RUNNER_TEMP/dj-node-ldd.txt"
+          if grep -q "not found" "$RUNNER_TEMP/dj-node-ldd.txt"; then
+            echo "The bundled Node.js runtime has unresolved shared libraries." >&2
+            exit 1
+          fi
           ldd "$STAGE/usr/bin/dj-desktop" | tee "$RUNNER_TEMP/dj-desktop-ldd.txt"
           if grep -q "not found" "$RUNNER_TEMP/dj-desktop-ldd.txt"; then
             echo "The packaged desktop app has unresolved shared libraries." >&2
@@ -98,14 +109,15 @@ jobs:
           fi
           sudo apt install -y "$DEB"
           set +e
-          timeout --signal=TERM 12s xvfb-run -a dbus-run-session -- dj-desktop 2>&1 | tee "$RUNNER_TEMP/dj-desktop-smoke.log"
+          timeout --signal=TERM --kill-after=3s 15s xvfb-run -a dbus-run-session -- dj-desktop 2>&1 | tee "$RUNNER_TEMP/dj-desktop-smoke.log"
           SMOKE_STATUS=${PIPESTATUS[0]}
           set -e
-          if [ "$SMOKE_STATUS" -ne 0 ] && [ "$SMOKE_STATUS" -ne 124 ]; then
+          if [ "$SMOKE_STATUS" -ne 124 ] && [ "$SMOKE_STATUS" -ne 0 ]; then
             cat "$RUNNER_TEMP/dj-desktop-smoke.log"
             exit "$SMOKE_STATUS"
           fi
-          if grep -Eqi "error while loading shared libraries|panicked at|failed to open display" "$RUNNER_TEMP/dj-desktop-smoke.log"; then
+          grep -q "DJ local server is ready at http://127.0.0.1:" "$RUNNER_TEMP/dj-desktop-smoke.log"
+          if grep -Eqi "error while loading shared libraries|panicked at|error while running DJ Desktop" "$RUNNER_TEMP/dj-desktop-smoke.log"; then
             cat "$RUNNER_TEMP/dj-desktop-smoke.log"
             exit 1
           fi
