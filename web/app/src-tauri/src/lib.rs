@@ -24,18 +24,23 @@ fn io_error(message: impl Into<String>) -> io::Error {
 }
 
 fn node_is_usable(path: &Path) -> bool {
-    path.is_file()
-        && Command::new(path)
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
+    let output = match Command::new(path).arg("--version").output() {
+        Ok(output) if output.status.success() => output,
+        _ => return false,
+    };
+
+    let version = String::from_utf8_lossy(&output.stdout);
+    let version = version.trim().strip_prefix('v').unwrap_or(version.trim());
+    let major = version
+        .split('.')
+        .next()
+        .and_then(|value| value.parse::<u32>().ok());
+
+    matches!(major, Some(major) if major >= 18)
 }
 
-fn resolve_node(app_dir: &Path) -> io::Result<PathBuf> {
-    let mut candidates = vec![app_dir.join("node-runtime/bin/node")];
+fn resolve_node() -> io::Result<PathBuf> {
+    let mut candidates = Vec::new();
 
     if let Some(home) = env::var_os("HOME") {
         candidates.push(
@@ -58,7 +63,7 @@ fn resolve_node(app_dir: &Path) -> io::Result<PathBuf> {
     }
 
     Err(io_error(
-        "The bundled Node.js runtime is missing and no usable Node.js installation was found.",
+        "Node.js 18 or later is required. The Linux package installs it through the system nodejs dependency.",
     ))
 }
 
@@ -153,7 +158,7 @@ pub fn run() {
                 source_app_dir
             };
 
-            let node_path = resolve_node(&app_dir)?;
+            let node_path = resolve_node()?;
             let port = reserve_loopback_port()?;
             let log_path = app.path().app_log_dir()?.join("dj-server.log");
             let mut child = start_local_server(&app_dir, &node_path, port, &log_path)?;

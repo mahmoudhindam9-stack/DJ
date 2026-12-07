@@ -105,11 +105,14 @@ jobs:
           RESOURCE_ROOT="${SERVER_FILE%/scripts/server.js}"
           test -f "$RESOURCE_ROOT/scripts/server.js"
           test -f "$RESOURCE_ROOT/dist/index.html"
-          test -x "$RESOURCE_ROOT/node-runtime/bin/node"
-          "$RESOURCE_ROOT/node-runtime/bin/node" --version
-          ldd "$RESOURCE_ROOT/node-runtime/bin/node" | tee "$RUNNER_TEMP/dj-node-ldd.txt"
-          if grep -q "not found" "$RUNNER_TEMP/dj-node-ldd.txt"; then
-            echo "The bundled Node.js runtime has unresolved shared libraries." >&2
+          DEPS="$(dpkg-deb -f "$DEB" Depends)"
+          echo "Package dependencies: $DEPS"
+          if ! grep -Eq '(^|, )nodejs \(>= 18\.0\.0\)' <<< "$DEPS"; then
+            echo "The Debian package must declare Node.js 18 or later." >&2
+            exit 1
+          fi
+          if [ -e "$RESOURCE_ROOT/node-runtime/bin/node" ]; then
+            echo "The large bundled Node.js binary must not be included in the package." >&2
             exit 1
           fi
           ldd "$STAGE/usr/bin/dj-desktop" | tee "$RUNNER_TEMP/dj-desktop-ldd.txt"
@@ -117,9 +120,20 @@ jobs:
             echo "The packaged desktop app has unresolved shared libraries." >&2
             exit 1
           fi
+          # Ubuntu 22.04's base repository is older than the app's Node.js 18 minimum.
+          # Use the official NodeSource package in CI so the test mirrors Debian's nodejs dependency.
+          curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
           sudo apt install -y "$DEB"
+          SYSTEM_NODE_VERSION="$(/usr/bin/node --version)"
+          SYSTEM_NODE_MAJOR="$(printf '%s' "$SYSTEM_NODE_VERSION" | sed -E 's/^v([0-9]+).*/\1/')"
+          if ! [[ "$SYSTEM_NODE_MAJOR" =~ ^[0-9]+$ ]] || (( SYSTEM_NODE_MAJOR < 18 )); then
+            echo "The system Node.js must be version 18 or later; found $SYSTEM_NODE_VERSION." >&2
+            exit 1
+          fi
+          /usr/bin/node --check "$RESOURCE_ROOT/scripts/server.js"
+          /usr/bin/node --check "$RESOURCE_ROOT/scripts/neon-cloud.js"
           set +e
-          timeout --signal=TERM --kill-after=3s 15s xvfb-run -a dbus-run-session -- dj-desktop 2>&1 | tee "$RUNNER_TEMP/dj-desktop-smoke.log"
+          PATH="/usr/bin:/bin" timeout --signal=TERM --kill-after=3s 15s xvfb-run -a dbus-run-session -- dj-desktop 2>&1 | tee "$RUNNER_TEMP/dj-desktop-smoke.log"
           SMOKE_STATUS=${PIPESTATUS[0]}
           set -e
           if [ "$SMOKE_STATUS" -ne 124 ] && [ "$SMOKE_STATUS" -ne 0 ]; then
