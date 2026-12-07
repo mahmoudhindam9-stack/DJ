@@ -10,7 +10,20 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [],
+    "windows": [
+      {
+        "title": "DJ Desktop",
+        "width": 1280,
+        "height": 840,
+        "minWidth": 960,
+        "minHeight": 640,
+        "decorations": true,
+        "transparent": false,
+        "center": true,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
     "security": {
       "csp": null
     }
@@ -22,12 +35,6 @@
     ],
     "icon": [
       "../public/pwa-maskable-512x512.png"
-    ],
-    "resources": {
-      "../scripts/": "dj-app/scripts/",
-      "../dist/": "dj-app/dist/",
-      "../package.json": "dj-app/package.json",
-      "../node-runtime/": "dj-app/node-runtime/"
-    }
+    ]
   }
 }
