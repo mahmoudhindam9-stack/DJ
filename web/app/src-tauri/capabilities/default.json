@@ -17,10 +17,5 @@
     "core:window:allow-set-focus",
     "fs:allow-write-file",
     "fs:allow-exists"
-  ],
-  "remote": {
-    "urls": [
-      "http://127.0.0.1:*"
-    ]
-  }
+  ]
 }
