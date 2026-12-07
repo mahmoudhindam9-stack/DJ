@@ -8,7 +8,9 @@ on:
     paths-ignore:
       - 'README.md'
       - 'web/**'
+      - 'linux-app/**'
       - '.github/workflows/linux-desktop-build.yml'
+      - '.github/workflows/linux-android-port.yml'
       - '.github/workflows/auto-release.yml'
 
 jobs:
