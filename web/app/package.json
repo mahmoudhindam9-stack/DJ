@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "lint": "tsc --noEmit",
     "tauri": "tauri",
-    "test:cloud": "node --test scripts/neon-cloud.test.js"
+    "test:cloud": "node --test scripts/neon-cloud.test.js",
+    "build:linux": "tauri build --bundles deb"
   },
   "dependencies": {
     "@tailwindcss/oxide": "4.0.9",
