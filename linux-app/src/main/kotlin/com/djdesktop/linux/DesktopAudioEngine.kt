@@ -41,7 +41,7 @@ object DesktopEqualizerState {
     }
 
     @Synchronized
-    fun setEnabled(value: Boolean) {
+    fun updateEnabled(value: Boolean) {
         enabled = value
         version++
     }
