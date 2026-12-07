@@ -65,6 +65,17 @@ jobs:
           DEB="$(find linux-app/build/compose/binaries -type f -name '*.deb' -print -quit)"
           test -n "$DEB"
           DEB="$(realpath "$DEB")"
+          PACKAGE_ROOT="$(mktemp -d)"
+          dpkg-deb --raw-extract "$DEB" "$PACKAGE_ROOT"
+          if [ -f "$PACKAGE_ROOT/DEBIAN/preinst" ]; then
+            sed -i '1a\\
+          # Create XDG menu directories for minimal FydeOS/Crostini containers.\\
+          mkdir -p /usr/share/applications /usr/share/desktop-directories' "$PACKAGE_ROOT/DEBIAN/preinst"
+          fi
+          PATCHED_DEB="${DEB%.deb}.patched.deb"
+          dpkg-deb --build --root-owner-group "$PACKAGE_ROOT" "$PATCHED_DEB"
+          mv "$PATCHED_DEB" "$DEB"
+          rm -rf "$PACKAGE_ROOT"
           dpkg-deb --info "$DEB"
           DEPENDS="$(dpkg-deb -f "$DEB" Depends)"
           if grep -Eqi "t64" <<< "$DEPENDS"; then echo "Unexpected t64 dependency in Debian package: $DEPENDS"; exit 1; fi
