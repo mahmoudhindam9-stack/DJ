@@ -78,7 +78,7 @@ jobs:
               if marker not in current:
                   lines = current.splitlines()
                   lines[1:1] = [marker, "mkdir -p /usr/share/applications /usr/share/desktop-directories"]
-                  script.write_text("\\n".join(lines) + "\\n")
+                  script.write_text("\n".join(lines) + "\n")
           PY
           PATCHED_DEB="${DEB%.deb}.patched.deb"
           dpkg-deb --build --root-owner-group "$PACKAGE_ROOT" "$PATCHED_DEB"
