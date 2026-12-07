@@ -94,8 +94,14 @@ jobs:
           test -d "$STAGE/usr/share/applications"
           test -d "$STAGE/usr/share/icons"
           test -x "$STAGE/usr/bin/dj-desktop"
-          SERVER_FILE="$(find "$STAGE/usr" -type f -path "*/resources/dj-app/scripts/server.js" -print -quit)"
-          test -n "$SERVER_FILE"
+          echo "===== Packaged DJ resources ====="
+          find "$STAGE/usr" -type f \( -name server.js -o -name index.html -o -name node \) -print
+          SERVER_FILE="$(find "$STAGE/usr" -type f -path "*/dj-app/scripts/server.js" -print -quit)"
+          if [ -z "$SERVER_FILE" ]; then
+            echo "DJ server.js was not found in the packaged resources." >&2
+            dpkg-deb -c "$DEB" | grep -E 'dj-app|server.js|index.html|node-runtime' || true
+            exit 1
+          fi
           RESOURCE_ROOT="${SERVER_FILE%/scripts/server.js}"
           test -f "$RESOURCE_ROOT/scripts/server.js"
           test -f "$RESOURCE_ROOT/dist/index.html"
