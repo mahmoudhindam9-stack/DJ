@@ -29,7 +29,7 @@ jobs:
       - name: Verify package root
         shell: powershell
         run: |
-          $required = @('setup.bat', 'uninstall.bat', 'package.json', 'metadata.json')
+          $required = @('setup.bat', 'setup.sh', 'uninstall.bat', 'uninstall.sh', 'package.json', 'metadata.json')
           foreach ($file in $required) {
             if (-not (Test-Path $file)) {
               Write-Error "Missing required root file: $file"
@@ -38,7 +38,9 @@ jobs:
           }
           $allowed = @(
             'setup.bat',
+            'setup.sh',
             'uninstall.bat',
+            'uninstall.sh',
             'package.json',
             'metadata.json',
             'vercel.json',
@@ -91,10 +93,16 @@ jobs:
         run: |
           $required = @(
             'setup.bat',
+            'setup.sh',
             'uninstall.bat',
+            'uninstall.sh',
             'app/scripts/setup.ps1',
             'app/scripts/uninstall.ps1',
             'app/scripts/run-dj-desktop.bat',
+            'app/scripts/run-dj-desktop.sh',
+            'app/scripts/create-desktop-shortcut.sh',
+            'app/scripts/apply-update.sh',
+            'app/scripts/setup-local-music-ai.sh',
             'app/scripts/run-dj-desktop.vbs',
             'app/scripts/server.js',
             'app/scripts/apply-update.ps1',
@@ -146,7 +154,7 @@ jobs:
           }
           # Robocopy returns 1 when files are copied successfully; clear it so GitHub Actions does not mark packaging as failed.
           $global:LASTEXITCODE = 0
-          Copy-Item setup.bat, uninstall.bat -Destination $stage -Force
+          Copy-Item setup.bat, setup.sh, uninstall.bat, uninstall.sh -Destination $stage -Force
           $zipName = "DJ-Desktop-PC-v${{ steps.version.outputs.version }}.zip"
           $zipPath = Join-Path $env:GITHUB_WORKSPACE $zipName
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -Force

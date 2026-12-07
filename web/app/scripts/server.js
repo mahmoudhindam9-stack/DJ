@@ -1130,7 +1130,7 @@ async function getLatestReleaseInfo() {
     currentVersion,
     latestVersion,
     updateAvailable: compareVersions(latestVersion, currentVersion) > 0,
-    canAutoInstall: process.platform === 'win32' && Boolean(pcAsset && pcAsset.browser_download_url),
+    canAutoInstall: (process.platform === 'win32' || process.platform === 'linux') && Boolean(pcAsset && pcAsset.browser_download_url),
     assetName: pcAsset ? String(pcAsset.name || versionedAssetName) : versionedAssetName,
     assetUrl: pcAsset ? String(pcAsset.browser_download_url || '') : '',
     downloadedPackageAvailable: fs.existsSync(versionedPackagePath),
@@ -1202,13 +1202,25 @@ async function handleApi(req, res) {
 
   try {
     if (requestUrl.pathname === '/api/window/always-on-top' && req.method === 'POST') {
-      if (process.platform !== 'win32') {
-        sendJson(res, 409, { ok: false, error: 'Native always-on-top is only available in the Windows desktop launcher.' });
-        return true;
-      }
       const body = await readJsonBody(req);
       if (typeof body.enabled !== 'boolean') {
         sendJson(res, 400, { ok: false, error: 'The enabled field must be a boolean.' });
+        return true;
+      }
+      if (process.platform === 'linux') {
+        const outcome = await new Promise((resolve) => {
+          const cmd = body.enabled
+            ? 'wmctrl -r "DJ Control Center" -b add,above || wmctrl -r "DJ Desktop Studio" -b add,above'
+            : 'wmctrl -r "DJ Control Center" -b remove,above || wmctrl -r "DJ Desktop Studio" -b remove,above';
+          const child = spawn('/bin/bash', ['-c', cmd], { stdio: 'ignore' });
+          child.on('error', () => resolve({ code: 0 }));
+          child.on('close', (code) => resolve({ code: code ?? 0 }));
+        });
+        sendJson(res, 200, { ok: true, data: { enabled: body.enabled, code: outcome.code } });
+        return true;
+      }
+      if (process.platform !== 'win32') {
+        sendJson(res, 409, { ok: false, error: 'Native always-on-top is only available in the Windows or Linux desktop launcher.' });
         return true;
       }
       const pinScript = path.join(APP_DIR, 'scripts', 'set-window-always-on-top.ps1');
@@ -1246,13 +1258,33 @@ async function handleApi(req, res) {
     }
 
     if (requestUrl.pathname === '/api/local-music/start' && req.method === 'POST') {
-      if (process.platform !== 'win32') {
-        sendJson(res, 409, { ok: false, error: 'The one-click local AI setup is currently available in the Windows package.' });
-        return true;
-      }
       const health = await getAceStepHealth();
       if (health.ready) {
         sendJson(res, 200, { ok: true, data: { launched: false, ready: true } });
+        return true;
+      }
+      if (process.platform === 'linux') {
+        const linuxSetupScript = path.join(APP_DIR, 'scripts', 'setup-local-music-ai.sh');
+        if (!fs.existsSync(linuxSetupScript)) {
+          sendJson(res, 500, { ok: false, error: 'The Linux local AI setup script is missing.' });
+          return true;
+        }
+        try {
+          fs.chmodSync(linuxSetupScript, 0o755);
+          const child = spawn('/bin/bash', [linuxSetupScript], { detached: true, stdio: 'ignore' });
+          child.once('error', (error) => console.warn('Could not launch Linux ACE-Step setup:', error));
+          child.unref();
+          sendJson(res, 200, {
+            ok: true,
+            data: { launched: true, ready: false, message: 'Setup is running in the background on Linux / FydeOS.' },
+          });
+        } catch (error) {
+          sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : 'Could not start the local AI setup.' });
+        }
+        return true;
+      }
+      if (process.platform !== 'win32') {
+        sendJson(res, 409, { ok: false, error: 'The one-click local AI setup is currently available in the Windows and Linux packages.' });
         return true;
       }
       const setupScript = path.join(APP_DIR, 'scripts', 'setup-local-music-ai.ps1');
@@ -1529,8 +1561,8 @@ async function handleApi(req, res) {
     }
 
     if (requestUrl.pathname === '/api/update/install' && req.method === 'POST') {
-      if (process.platform !== 'win32') {
-        sendJson(res, 409, { ok: false, error: 'Automatic installation is only supported in the Windows desktop package.' });
+      if (process.platform !== 'win32' && process.platform !== 'linux') {
+        sendJson(res, 409, { ok: false, error: 'Automatic installation is only supported in the Windows and Linux desktop packages.' });
         return true;
       }
       const update = await getLatestReleaseInfo();
@@ -1539,9 +1571,35 @@ async function handleApi(req, res) {
         return true;
       }
       if (!update.assetUrl || !update.canAutoInstall) {
-        sendJson(res, 409, { ok: false, error: 'The latest release does not contain a Windows PC update package.' });
+        sendJson(res, 409, { ok: false, error: 'The latest release does not contain a desktop update package.' });
         return true;
       }
+
+      if (process.platform === 'linux') {
+        const linuxUpdaterScript = path.join(APP_DIR, 'scripts', 'apply-update.sh');
+        if (!fs.existsSync(linuxUpdaterScript)) {
+          sendJson(res, 500, { ok: false, error: 'The Linux update installer is missing.' });
+          return true;
+        }
+        const updaterLaunchDir = path.join(process.env.TMPDIR || '/tmp', 'DJ-Desktop-Updater-' + randomUUID());
+        fs.mkdirSync(updaterLaunchDir, { recursive: true });
+        const updaterLaunchScript = path.join(updaterLaunchDir, 'apply-update.sh');
+        fs.copyFileSync(linuxUpdaterScript, updaterLaunchScript);
+        fs.chmodSync(updaterLaunchScript, 0o755);
+
+        const child = spawn('/bin/bash', [
+          updaterLaunchScript,
+          '--package-url', update.assetUrl,
+          '--app-dir', APP_DIR,
+          '--target-version', update.latestVersion,
+          '--server-pid', String(process.pid),
+        ], { cwd: updaterLaunchDir, detached: true, stdio: 'ignore' });
+        child.unref();
+        sendJson(res, 200, { ok: true, data: { accepted: true, message: 'The update is accepted; the app will reopen after installation.' } });
+        setTimeout(() => { server.close(() => process.exit(0)); }, 1200);
+        return true;
+      }
+
       const updaterScript = path.join(APP_DIR, 'scripts', 'apply-update.ps1');
       if (!fs.existsSync(updaterScript)) {
         sendJson(res, 500, { ok: false, error: 'The Windows update installer is missing. Download the latest PC package manually.' });
