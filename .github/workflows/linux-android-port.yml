@@ -87,14 +87,45 @@ jobs:
             exit 1
           fi
           APP_LAUNCHER="${APP_LAUNCHER#"$PACKAGE_ROOT"}"
-          cat >> "$PACKAGE_ROOT/DEBIAN/postinst" <<EOF
-          # Provide a stable launcher command for FydeOS/Crostini.
-          mkdir -p /usr/local/bin
-          ln -sfn "$APP_LAUNCHER" /usr/local/bin/dj-desktop-android-port
-          EOF
-          cat >> "$PACKAGE_ROOT/DEBIAN/prerm" <<'EOF'
-          rm -f /usr/local/bin/dj-desktop-android-port
-          EOF
+          python3 - "$PACKAGE_ROOT/DEBIAN/postinst" "$PACKAGE_ROOT/DEBIAN/prerm" "$APP_LAUNCHER" <<'PY'
+          from pathlib import Path
+          import shlex
+          import sys
+
+          postinst = Path(sys.argv[1])
+          prerm = Path(sys.argv[2])
+          launcher = sys.argv[3]
+          marker = "# Provide a stable launcher command for FydeOS/Crostini."
+
+          def insert_before_exit(script: Path, lines_to_add: list[str], marker_text: str) -> None:
+              if not script.exists():
+                  raise SystemExit(f"Missing Debian maintainer script: {script}")
+              lines = script.read_text().splitlines()
+              if any(marker_text in line for line in lines):
+                  return
+              exit_positions = [i for i, line in enumerate(lines) if line.strip() == "exit 0"]
+              insert_at = exit_positions[-1] if exit_positions else len(lines)
+              lines[insert_at:insert_at] = lines_to_add
+              script.write_text("\n".join(lines) + "\n")
+
+          insert_before_exit(
+              postinst,
+              [
+                  marker,
+                  "mkdir -p /usr/local/bin",
+                  f"ln -sfn {shlex.quote(launcher)} /usr/local/bin/dj-desktop-android-port",
+              ],
+              marker,
+          )
+          insert_before_exit(
+              prerm,
+              [
+                  "# Remove the stable FydeOS/Crostini launcher command.",
+                  "rm -f /usr/local/bin/dj-desktop-android-port",
+              ],
+              "# Remove the stable FydeOS/Crostini launcher command.",
+          )
+          PY
           PATCHED_DEB="${DEB%.deb}.patched.deb"
           dpkg-deb --build --root-owner-group "$PACKAGE_ROOT" "$PATCHED_DEB"
           mv "$PATCHED_DEB" "$DEB"
