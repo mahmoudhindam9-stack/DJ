@@ -576,9 +576,10 @@ class LinuxAutoUpdater(
 
             val installedWithPkexec = withContext(Dispatchers.IO) {
                 runCatching {
+                    val installLog = File(updatesDir, "install-${release.cleanVersion}.log")
                     val process = ProcessBuilder(
                         "pkexec", "apt-get", "install", "-y", "--allow-downgrades", pkgFile.absolutePath
-                    ).redirectErrorStream(true).start()
+                    ).redirectOutput(installLog).redirectErrorStream(true).start()
                     if (process.waitFor(75, TimeUnit.SECONDS)) {
                         process.exitValue() == 0
                     } else {
@@ -601,7 +602,7 @@ class LinuxAutoUpdater(
             val terminalOpened = launchInteractiveInstallTerminal(scriptFile)
 
             if (terminalOpened) {
-                val installCommand = "sudo apt-get install -y --allow-downgrades \\"${pkgFile.absolutePath}\\""
+                val installCommand = "sudo apt-get install -y --allow-downgrades \"${pkgFile.absolutePath}\""
                 _state.value = _state.value.copy(
                     phase = LinuxUpdaterPhase.INSTALLING,
                     terminalInstallCommand = installCommand,
