@@ -660,8 +660,10 @@ class RealTimeStereoDspChain(
         var l = frame[0]
         var r = frame[1]
 
-        // Preamp & Deck Trim
-        var linearPreamp = 10.0.pow(fx.preampDb / 20.0).toFloat()
+        // The EQ power switch bypasses EQ-specific preamp as well as the filters.
+        // Keep the independent DJ channel trim available when graphic EQ is off.
+        val graphicEqOn = applyGraphicEq && DesktopEqualizerState.graphicEqEnabled.value
+        var linearPreamp = 10.0.pow((if (graphicEqOn) fx.preampDb else 0f) / 20.0).toFloat()
         if (target == DspTarget.DECK_A || target == DspTarget.DECK_B) {
             val deckEq = if (target == DspTarget.DECK_A) DesktopEqualizerState.deckAEq.value else DesktopEqualizerState.deckBEq.value
             if (abs(deckEq.trimDb) > 0.05f) {
@@ -684,7 +686,7 @@ class RealTimeStereoDspChain(
         }
 
         // Sub-Bass Enhancement
-        if (fx.subBassBoostDb > 0.05f) {
+        if (graphicEqOn && fx.subBassBoostDb > 0.05f) {
             l = subBassL.process(l)
             r = subBassR.process(r)
         }
