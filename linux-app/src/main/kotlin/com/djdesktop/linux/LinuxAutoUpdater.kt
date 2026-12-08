@@ -503,7 +503,7 @@ class LinuxAutoUpdater(
                 if (targetFile.exists()) targetFile.delete()
                 tempFile.renameTo(targetFile)
 
-                val terminalCmd = "sudo apt install -y \"${targetFile.absolutePath}\""
+                val terminalCmd = ""
                 _state.value = _state.value.copy(
                     phase = LinuxUpdaterPhase.READY_TO_INSTALL,
                     downloadedFile = targetFile,

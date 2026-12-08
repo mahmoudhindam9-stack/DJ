@@ -5,6 +5,7 @@ UPDATES_DIR="${HOME}/.local/share/dj-desktop-studio/updates"
 VERSIONS_DIR="${HOME}/.local/share/dj-desktop-studio/versions"
 USER_BIN="${HOME}/.local/bin"
 USER_APPS="${HOME}/.local/share/applications"
+EXPECTED_SHA256="__DJ_PACKAGE_SHA256__"
 PACKAGE="${1:-}"
 
 if [[ -z "$PACKAGE" ]]; then
@@ -18,6 +19,18 @@ if [[ -z "$PACKAGE" || ! -f "$PACKAGE" ]]; then
   exit 1
 fi
 command -v dpkg-deb >/dev/null || { echo "dpkg-deb is missing from this Linux container."; exit 1; }
+
+if [[ ! "$PACKAGE" =~ \.deb$ ]]; then
+  echo "The selected update is not a Debian package."
+  exit 1
+fi
+ACTUAL_SHA256="$(sha256sum "$PACKAGE" | awk '{print $1}')"
+if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
+  echo "SHA-256 verification failed. The package was not installed."
+  echo "Expected: $EXPECTED_SHA256"
+  echo "Actual:   $ACTUAL_SHA256"
+  exit 1
+fi
 
 VERSION="$(dpkg-deb -f "$PACKAGE" Version)"
 if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
