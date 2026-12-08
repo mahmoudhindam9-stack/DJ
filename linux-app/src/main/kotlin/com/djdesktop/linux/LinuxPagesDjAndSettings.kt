@@ -917,7 +917,8 @@ fun SettingsAndUpdaterPage(
     panelRaisedColor: Color,
     onUpdatePreferences: ((AppPreferencesState) -> AppPreferencesState) -> Unit,
     onClearLibrary: () -> Unit,
-    onBackupRestored: (List<DesktopTrack>) -> Unit
+    onBackupRestored: (List<DesktopTrack>) -> Unit,
+    onRestartApp: () -> Unit
 ) {
     val updaterState by updater.state.collectAsState()
     val isArabic = prefsState.isArabic
@@ -996,7 +997,10 @@ fun SettingsAndUpdaterPage(
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp
                         )
-                        if (updaterState.phase == LinuxUpdaterPhase.CHECKING || updaterState.phase == LinuxUpdaterPhase.VERIFYING_CHECKSUM) {
+                        if (updaterState.phase == LinuxUpdaterPhase.CHECKING ||
+                            updaterState.phase == LinuxUpdaterPhase.VERIFYING_CHECKSUM ||
+                            updaterState.phase == LinuxUpdaterPhase.INSTALLING
+                        ) {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                         } else if (updaterState.phase == LinuxUpdaterPhase.DOWNLOADING) {
                             LinearProgressIndicator(
@@ -1045,6 +1049,15 @@ fun SettingsAndUpdaterPage(
                             }
                         }
 
+                        if (updaterState.restartRequired) {
+                            Button(
+                                onClick = onRestartApp,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF19C37D))
+                            ) {
+                                Text(if (isArabic) "إعادة تشغيل DJ لتطبيق التحديث" else "Restart DJ to apply the update")
+                            }
+                        }
+
                         if (updaterState.terminalInstallCommand.isNotBlank()) {
                             Text(
                                 "Terminal / FydeOS / Crostini command: ${updaterState.terminalInstallCommand}",
@@ -1075,6 +1088,16 @@ fun SettingsAndUpdaterPage(
                                 onCheckedChange = { updater.setAutoDownload(it) }
                             )
                             Text(if (isArabic) "تنزيل التحديثات في الخلفية" else "Background auto-download", fontSize = 11.sp)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = updaterState.autoInstallEnabled,
+                                onCheckedChange = { updater.setAutoInstall(it) }
+                            )
+                            Text(
+                                if (isArabic) "تثبيت تلقائي بعد التحقق من سلامة الملف" else "Auto-install after SHA-256 verification",
+                                fontSize = 11.sp
+                            )
                         }
                     }
                     OutlinedButton(onClick = {
