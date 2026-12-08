@@ -906,118 +906,6 @@ fun EnhancedQuranPage(
 }
 
 @Composable
-fun EnhancedRadioPage(
-    isArabic: Boolean,
-    accentColor: Color,
-    panelColor: Color,
-    panelRaisedColor: Color,
-    onPlayTrack: (DesktopTrack) -> Unit,
-    onStop: () -> Unit
-) {
-    var customUrl by remember { mutableStateOf("") }
-    var customTitle by remember { mutableStateOf("Live Radio Stream") }
-
-    Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text(
-            if (isArabic) "الراديو المباشر — محطات عربية، سودانية، أفرو وعالمية" else "Live Radio Directory & Stream Tuner",
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Black
-        )
-
-        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Surface(color = panelColor, shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1.4f).fillMaxHeight()) {
-                LazyColumn(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(LinuxQuranAndRadioCatalog.radioStations) { station ->
-                        Surface(color = panelRaisedColor, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(if (isArabic) station.nameAr else station.nameEn, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    Text("${station.category} • Live Stream", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Button(
-                                    onClick = {
-                                        onPlayTrack(
-                                            DesktopTrack(
-                                                id = "radio:${station.id}",
-                                                title = if (isArabic) station.nameAr else station.nameEn,
-                                                artist = station.category,
-                                                pathOrUrl = station.streamUrl,
-                                                isRemote = true,
-                                                sourceType = "RADIO",
-                                                streamUrl = station.streamUrl
-                                            )
-                                        )
-                                    }
-                                ) {
-                                    Icon(Icons.Filled.Radio, null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (isArabic) "استماع مباشر" else "Tune In", fontSize = 11.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Surface(color = panelColor, shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1f)) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        if (isArabic) "إضافة رابط بث راديو مباشر" else "CUSTOM RADIO STREAM URL",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = accentColor
-                    )
-                    OutlinedTextField(
-                        value = customTitle,
-                        onValueChange = { customTitle = it },
-                        label = { Text(if (isArabic) "اسم المحطة" else "Station Name") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = customUrl,
-                        onValueChange = { customUrl = it },
-                        label = { Text("HTTP / HTTPS Stream URL") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                if (customUrl.isNotBlank()) {
-                                    onPlayTrack(
-                                        DesktopTrack(
-                                            id = customUrl,
-                                            title = customTitle,
-                                            artist = "Custom Radio",
-                                            pathOrUrl = customUrl,
-                                            isRemote = true,
-                                            sourceType = "RADIO",
-                                            streamUrl = customUrl
-                                        )
-                                    )
-                                }
-                            }
-                        ) {
-                            Icon(Icons.Filled.PlayArrow, null)
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (isArabic) "تشغيل" else "Play")
-                        }
-                        OutlinedButton(onClick = onStop) {
-                            Text(if (isArabic) "إيقاف" else "Stop")
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun SettingsAndUpdaterPage(
     updater: LinuxAutoUpdater,
     prefsState: AppPreferencesState,
@@ -1029,7 +917,8 @@ fun SettingsAndUpdaterPage(
     panelRaisedColor: Color,
     onUpdatePreferences: ((AppPreferencesState) -> AppPreferencesState) -> Unit,
     onClearLibrary: () -> Unit,
-    onBackupRestored: (List<DesktopTrack>) -> Unit
+    onBackupRestored: (List<DesktopTrack>) -> Unit,
+    onRestartApp: () -> Unit
 ) {
     val updaterState by updater.state.collectAsState()
     val isArabic = prefsState.isArabic
@@ -1091,7 +980,12 @@ fun SettingsAndUpdaterPage(
                         }
                         Button(
                             onClick = { updater.checkForUpdates(isManual = true) },
-                            enabled = updaterState.phase != LinuxUpdaterPhase.CHECKING && updaterState.phase != LinuxUpdaterPhase.DOWNLOADING
+                            enabled = updaterState.phase !in setOf(
+                                LinuxUpdaterPhase.CHECKING,
+                                LinuxUpdaterPhase.DOWNLOADING,
+                                LinuxUpdaterPhase.VERIFYING_CHECKSUM,
+                                LinuxUpdaterPhase.INSTALLING
+                            )
                         ) {
                             Icon(Icons.Filled.SystemUpdateAlt, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
@@ -1108,7 +1002,10 @@ fun SettingsAndUpdaterPage(
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp
                         )
-                        if (updaterState.phase == LinuxUpdaterPhase.CHECKING || updaterState.phase == LinuxUpdaterPhase.VERIFYING_CHECKSUM) {
+                        if (updaterState.phase == LinuxUpdaterPhase.CHECKING ||
+                            updaterState.phase == LinuxUpdaterPhase.VERIFYING_CHECKSUM ||
+                            updaterState.phase == LinuxUpdaterPhase.INSTALLING
+                        ) {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                         } else if (updaterState.phase == LinuxUpdaterPhase.DOWNLOADING) {
                             LinearProgressIndicator(
@@ -1157,6 +1054,15 @@ fun SettingsAndUpdaterPage(
                             }
                         }
 
+                        if (updaterState.restartRequired) {
+                            Button(
+                                onClick = onRestartApp,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF19C37D))
+                            ) {
+                                Text(if (isArabic) "إعادة تشغيل DJ لتطبيق التحديث" else "Restart DJ to apply the update")
+                            }
+                        }
+
                         if (updaterState.terminalInstallCommand.isNotBlank()) {
                             Text(
                                 "Terminal / FydeOS / Crostini command: ${updaterState.terminalInstallCommand}",
@@ -1187,6 +1093,16 @@ fun SettingsAndUpdaterPage(
                                 onCheckedChange = { updater.setAutoDownload(it) }
                             )
                             Text(if (isArabic) "تنزيل التحديثات في الخلفية" else "Background auto-download", fontSize = 11.sp)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = updaterState.autoInstallEnabled,
+                                onCheckedChange = { updater.setAutoInstall(it) }
+                            )
+                            Text(
+                                if (isArabic) "تثبيت تلقائي بعد التحقق من سلامة الملف" else "Auto-install after SHA-256 verification",
+                                fontSize = 11.sp
+                            )
                         }
                     }
                     OutlinedButton(onClick = {

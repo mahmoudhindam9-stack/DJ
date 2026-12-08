@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -18,7 +19,9 @@ import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.Properties
 import java.util.prefs.Preferences
+import java.util.concurrent.TimeUnit
 import kotlin.math.max
 
 enum class LinuxUpdateChannel(val labelEn: String, val labelAr: String) {
@@ -71,6 +74,8 @@ data class LinuxUpdaterUiState(
     val channel: LinuxUpdateChannel = LinuxUpdateChannel.STABLE,
     val autoCheckEnabled: Boolean = true,
     val autoDownloadEnabled: Boolean = true,
+    val autoInstallEnabled: Boolean = true,
+    val restartRequired: Boolean = false,
     val phase: LinuxUpdaterPhase = LinuxUpdaterPhase.IDLE,
     val availableRelease: LinuxReleaseInfo? = null,
     val downloadProgress: Float = 0f,
@@ -86,10 +91,18 @@ data class LinuxUpdaterUiState(
 
 class LinuxAutoUpdater(
     private val libraryStore: DesktopLibraryStore = DesktopLibraryStore(),
-    private val currentVersion: String = CURRENT_LINUX_VERSION
+    initialCurrentVersion: String = CURRENT_LINUX_VERSION
 ) {
     companion object {
-        const val CURRENT_LINUX_VERSION = "4.1.1"
+        val CURRENT_LINUX_VERSION: String by lazy {
+            runCatching {
+                val properties = Properties()
+                LinuxAutoUpdater::class.java.getResourceAsStream("/linux-version.properties")?.use {
+                    properties.load(it)
+                }
+                properties.getProperty("version")?.takeIf { it.isNotBlank() }
+            }.getOrNull() ?: "4.1.2.0"
+        }
         const val GITHUB_REPO = "mahmoudhindam9-stack/DJ"
         const val RELEASES_API_URL = "https://api.github.com/repos/$GITHUB_REPO/releases?per_page=25"
         private const val PERIODIC_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L // 6 hours
@@ -278,6 +291,7 @@ class LinuxAutoUpdater(
         }
     }
 
+    private var currentVersion: String = initialCurrentVersion
     private val prefs = Preferences.userNodeForPackage(LinuxAutoUpdater::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var periodicJob: Job? = null
@@ -292,6 +306,7 @@ class LinuxAutoUpdater(
             channel = if (prefs.get("update_channel", "STABLE") == "BETA") LinuxUpdateChannel.BETA else LinuxUpdateChannel.STABLE,
             autoCheckEnabled = prefs.getBoolean("auto_check_updates", true),
             autoDownloadEnabled = prefs.getBoolean("auto_download_updates", true),
+            autoInstallEnabled = prefs.getBoolean("auto_install_updates", true),
             skippedVersion = prefs.get("skipped_version", ""),
             lastCheckedTime = prefs.get("last_checked_time", "Never"),
             history = loadUpdateHistory()
@@ -329,6 +344,11 @@ class LinuxAutoUpdater(
     fun setAutoDownload(enabled: Boolean) {
         prefs.putBoolean("auto_download_updates", enabled)
         _state.value = _state.value.copy(autoDownloadEnabled = enabled)
+    }
+
+    fun setAutoInstall(enabled: Boolean) {
+        prefs.putBoolean("auto_install_updates", enabled)
+        _state.value = _state.value.copy(autoInstallEnabled = enabled)
     }
 
     fun skipVersion(version: String) {
@@ -392,7 +412,7 @@ class LinuxAutoUpdater(
                         statusMessageAr = "يتوفر تحديث جديد لنسخة Linux: الإصدار v${latest.cleanVersion}"
                     )
                     if (_state.value.autoDownloadEnabled && !isManual) {
-                        downloadAvailableUpdate()
+                        downloadAvailableUpdate(installWhenVerified = _state.value.autoInstallEnabled)
                     }
                 } else {
                     _state.value = _state.value.copy(
@@ -413,7 +433,7 @@ class LinuxAutoUpdater(
         }
     }
 
-    fun downloadAvailableUpdate() {
+    fun downloadAvailableUpdate(installWhenVerified: Boolean = _state.value.autoInstallEnabled) {
         val release = _state.value.availableRelease ?: return
         if (_state.value.phase == LinuxUpdaterPhase.DOWNLOADING) return
 
@@ -490,9 +510,18 @@ class LinuxAutoUpdater(
                     downloadedFile = targetFile,
                     verifiedSha256 = actualSha,
                     terminalInstallCommand = terminalCmd,
-                    statusMessageEn = "Verified SHA-256 (${actualSha.take(12)}...). Ready to install v${release.cleanVersion}.",
-                    statusMessageAr = "تم التحقق من سلامة الحزمة بنجاح (${actualSha.take(12)}...). جاهز لتثبيت v${release.cleanVersion}."
+                    restartRequired = false,
+                    statusMessageEn = "SHA-256 verified. Preparing to install v${release.cleanVersion}...",
+                    statusMessageAr = "تم التحقق من SHA-256. جارٍ تجهيز تثبيت الإصدار v${release.cleanVersion}..."
                 )
+                if (installWhenVerified) {
+                    installVerifiedUpdate()
+                } else {
+                    _state.value = _state.value.copy(
+                        statusMessageEn = "Verified SHA-256 (${actualSha.take(12)}...). Ready to install v${release.cleanVersion}.",
+                        statusMessageAr = "تم التحقق من سلامة الحزمة بنجاح (${actualSha.take(12)}...). جاهز لتثبيت v${release.cleanVersion}."
+                    )
+                }
             }.onFailure { err ->
                 _state.value = _state.value.copy(
                     phase = LinuxUpdaterPhase.ERROR,
@@ -506,73 +535,195 @@ class LinuxAutoUpdater(
     fun installVerifiedUpdate() {
         val pkgFile = _state.value.downloadedFile ?: return
         val release = _state.value.availableRelease ?: return
-        if (!pkgFile.isFile) return
+        if (!pkgFile.isFile) {
+            _state.value = _state.value.copy(
+                phase = LinuxUpdaterPhase.ERROR,
+                statusMessageEn = "The verified update package is missing. Download it again.",
+                statusMessageAr = "ملف التحديث الموثق غير موجود. أعد تنزيله."
+            )
+            return
+        }
+        val previouslyVerifiedSha = _state.value.verifiedSha256
+        val installMarker = File(updatesDir, "installed-${release.cleanVersion}.marker")
+        if (previouslyVerifiedSha.isNotBlank() &&
+            installMarker.isFile &&
+            installMarker.readText(Charsets.UTF_8).trim() == "${release.cleanVersion}|$previouslyVerifiedSha"
+        ) {
+            markUpdateInstalled(release, previouslyVerifiedSha)
+            return
+        }
+        if (_state.value.phase == LinuxUpdaterPhase.INSTALLING) return
 
         scope.launch {
             _state.value = _state.value.copy(
                 phase = LinuxUpdaterPhase.INSTALLING,
-                statusMessageEn = "Creating user library backup & launching installer...",
-                statusMessageAr = "جارٍ أخذ نسخة احتياطية للمكتبة والإعدادات وتشغيل المثبّت..."
+                restartRequired = false,
+                statusMessageEn = "Backing up your library and requesting system authorization...",
+                statusMessageAr = "جارٍ حفظ نسخة احتياطية من مكتبتك وطلب صلاحية النظام..."
             )
 
-            // 1. Pre-upgrade backup of user library, playlists, favorites, and settings
             val backupFile = File(backupsDir, "pre_upgrade_v${currentVersion}_backup.json")
             runCatching { libraryStore.createFullLibraryBackup(backupFile) }
 
-            // 2. Verify SHA-256 one more time immediately prior to privilege escalation
-            val currentHash = computeFileSha256(pkgFile)
-            if (_state.value.verifiedSha256.isNotBlank() && !currentHash.equals(_state.value.verifiedSha256, ignoreCase = true)) {
+            val currentHash = runCatching { computeFileSha256(pkgFile) }.getOrElse { error ->
                 _state.value = _state.value.copy(
                     phase = LinuxUpdaterPhase.ERROR,
-                    statusMessageEn = "Package file modified after verification! Aborting install.",
-                    statusMessageAr = "تم تعديل ملف الحزمة بعد التحقق! تم إيقاف التثبيت للأمان."
+                    statusMessageEn = "Could not verify the downloaded package: ${error.message}",
+                    statusMessageAr = "تعذر التحقق من ملف التحديث: ${error.message}"
+                )
+                return@launch
+            }
+            if (_state.value.verifiedSha256.isBlank() ||
+                !currentHash.equals(_state.value.verifiedSha256, ignoreCase = true)
+            ) {
+                _state.value = _state.value.copy(
+                    phase = LinuxUpdaterPhase.ERROR,
+                    statusMessageEn = "Package SHA-256 changed after download. Installation was blocked.",
+                    statusMessageAr = "بصمة SHA-256 تغيرت بعد التنزيل. تم منع التثبيت."
                 )
                 return@launch
             }
 
-            // 3. Attempt graphical privilege-escalated installation via pkexec
-            val installedOk = withContext(Dispatchers.IO) {
+            val installedWithPkexec = withContext(Dispatchers.IO) {
                 runCatching {
+                    val installLog = File(updatesDir, "install-${release.cleanVersion}.log")
                     val process = ProcessBuilder(
                         "pkexec", "apt-get", "install", "-y", "--allow-downgrades", pkgFile.absolutePath
-                    ).redirectErrorStream(true).start()
-                    val exitCode = process.waitFor()
-                    exitCode == 0
+                    ).redirectOutput(installLog).redirectErrorStream(true).start()
+                    if (process.waitFor(75, TimeUnit.SECONDS)) {
+                        process.exitValue() == 0
+                    } else {
+                        process.destroy()
+                        if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
+                        false
+                    }
                 }.getOrDefault(false)
             }
 
-            if (installedOk) {
-                recordUpdateHistoryEntry(
-                    fromVersion = currentVersion,
-                    toVersion = release.cleanVersion,
-                    status = "Installed",
-                    sha256Short = currentHash.take(12)
-                )
+            if (installedWithPkexec) {
+                markUpdateInstalled(release, currentHash)
+                return@launch
+            }
+
+            // FydeOS/Crostini may not have a PolicyKit agent. Request sudo in an interactive terminal.
+            val markerFile = File(updatesDir, "installed-${release.cleanVersion}.marker")
+            markerFile.delete()
+            val scriptFile = createInteractiveInstallScript(pkgFile, markerFile, release, currentHash)
+            val terminalOpened = launchInteractiveInstallTerminal(scriptFile)
+
+            if (terminalOpened) {
+                val installCommand = "sudo apt-get install -y --allow-downgrades \"${pkgFile.absolutePath}\""
                 _state.value = _state.value.copy(
-                    phase = LinuxUpdaterPhase.UP_TO_DATE,
-                    history = loadUpdateHistory(),
-                    statusMessageEn = "Successfully installed v${release.cleanVersion}! Restart app to run new version.",
-                    statusMessageAr = "تم تثبيت الإصدار v${release.cleanVersion} بنجاح! أعد تشغيل التطبيق لتشغيل النسخة الجديدة."
+                    phase = LinuxUpdaterPhase.INSTALLING,
+                    terminalInstallCommand = installCommand,
+                    statusMessageEn = "A terminal is open. Enter your Linux password there to finish installing v${release.cleanVersion}.",
+                    statusMessageAr = "تم فتح الطرفية. أدخل كلمة مرور Linux هناك لإكمال تثبيت الإصدار v${release.cleanVersion}."
                 )
-            } else {
-                // Fallback: open system software installer or provide terminal command for Crostini/FydeOS
-                runCatching {
-                    ProcessBuilder("xdg-open", pkgFile.absolutePath).start()
+                val markerContent = withTimeoutOrNull(10 * 60 * 1000L) {
+                    while (!markerFile.isFile) delay(1_000L)
+                    markerFile.readText(Charsets.UTF_8).trim()
                 }
-                recordUpdateHistoryEntry(
-                    fromVersion = currentVersion,
-                    toVersion = release.cleanVersion,
-                    status = "Downloaded & Verified",
-                    sha256Short = currentHash.take(12)
-                )
+                val expectedMarker = "${release.cleanVersion}|$currentHash"
+                if (markerContent == expectedMarker) {
+                    markUpdateInstalled(release, currentHash)
+                } else {
+                    _state.value = _state.value.copy(
+                        phase = LinuxUpdaterPhase.READY_TO_INSTALL,
+                        history = loadUpdateHistory(),
+                        terminalInstallCommand = installCommand,
+                        statusMessageEn = "The terminal has not confirmed a successful install. Complete it there, then restart DJ.",
+                        statusMessageAr = "لم تؤكد الطرفية نجاح التثبيت بعد. أكمل التثبيت هناك ثم أعد تشغيل DJ."
+                    )
+                }
+            } else {
+                val command = "sudo apt-get install -y --allow-downgrades \"${pkgFile.absolutePath}\""
                 _state.value = _state.value.copy(
                     phase = LinuxUpdaterPhase.READY_TO_INSTALL,
                     history = loadUpdateHistory(),
-                    statusMessageEn = "Package verified at ${pkgFile.absolutePath}. Run: sudo apt install -y \"${pkgFile.absolutePath}\"",
-                    statusMessageAr = "الحزمة جاهزة في ${pkgFile.name}. للتثبيت عبر الطرفية: sudo apt install -y \"${pkgFile.absolutePath}\""
+                    terminalInstallCommand = command,
+                    statusMessageEn = "Download and SHA-256 verification succeeded, but no terminal app was found. Run the shown command in the Linux terminal.",
+                    statusMessageAr = "نجح التنزيل والتحقق من SHA-256، لكن لم أجد تطبيق طرفية لطلب كلمة المرور. نفّذ الأمر الظاهر في طرفية Linux."
                 )
+                runCatching { ProcessBuilder("xdg-open", pkgFile.absolutePath).start() }
             }
         }
+    }
+
+    private fun createInteractiveInstallScript(
+        packageFile: File,
+        markerFile: File,
+        release: LinuxReleaseInfo,
+        sha256: String
+    ): File {
+        val script = File(updatesDir, "install-${release.cleanVersion}.sh")
+        val markerTemp = File(markerFile.parentFile, markerFile.name + ".tmp")
+        val body = """
+            #!/bin/sh
+            set +e
+            PACKAGE=${shellQuote(packageFile.absolutePath)}
+            MARKER=${shellQuote(markerFile.absolutePath)}
+            MARKER_TMP=${shellQuote(markerTemp.absolutePath)}
+            EXPECTED=${shellQuote("${release.cleanVersion}|$sha256")}
+            echo "Installing DJ Linux ${release.cleanVersion}"
+            echo "The package was SHA-256 verified before this step."
+            sudo apt-get install -y --allow-downgrades "${'$'}PACKAGE"
+            RESULT=${'$'}?
+            if [ "${'$'}RESULT" -eq 0 ]; then
+              printf '%s\n' "${'$'}EXPECTED" > "${'$'}MARKER_TMP"
+              mv -f "${'$'}MARKER_TMP" "${'$'}MARKER"
+              echo "DJ Linux update installed successfully."
+            else
+              echo "Installation failed with exit code ${'$'}RESULT."
+            fi
+            echo
+            echo "Press Enter to close this window."
+            read -r _
+            exit "${'$'}RESULT"
+        """.trimIndent() + "\n"
+        script.writeText(body, Charsets.UTF_8)
+        script.setExecutable(true, true)
+        return script
+    }
+
+    private fun shellQuote(value: String): String =
+        "'" + value.replace("'", "'\\''") + "'"
+
+    private fun launchInteractiveInstallTerminal(script: File): Boolean {
+        val command = "exec ${shellQuote(script.absolutePath)}"
+        val candidates = listOf(
+            listOf("x-terminal-emulator", "-e", "bash", "-lc", command),
+            listOf("gnome-terminal", "--", "bash", "-lc", command),
+            listOf("xfce4-terminal", "--hold", "--command", "bash -lc ${shellQuote(script.absolutePath)}"),
+            listOf("konsole", "-e", "bash", "-lc", command),
+            listOf("xterm", "-e", "bash", "-lc", command)
+        )
+        for (candidate in candidates) {
+            val launched = runCatching {
+                ProcessBuilder(candidate).redirectErrorStream(true).start()
+                true
+            }.getOrDefault(false)
+            if (launched) return true
+        }
+        return false
+    }
+
+    private fun markUpdateInstalled(release: LinuxReleaseInfo, sha256: String) {
+        val previousVersion = currentVersion
+        recordUpdateHistoryEntry(
+            fromVersion = previousVersion,
+            toVersion = release.cleanVersion,
+            status = "Installed",
+            sha256Short = sha256.take(12)
+        )
+        currentVersion = release.cleanVersion
+        _state.value = _state.value.copy(
+            currentVersion = release.cleanVersion,
+            phase = LinuxUpdaterPhase.UP_TO_DATE,
+            restartRequired = true,
+            history = loadUpdateHistory(),
+            statusMessageEn = "DJ Linux v${release.cleanVersion} is installed. Restart the app to load the new version.",
+            statusMessageAr = "تم تثبيت DJ Linux v${release.cleanVersion}. أعد تشغيل البرنامج لتشغيل الإصدار الجديد."
+        )
     }
 
     fun rollbackFromBackup(): Boolean {

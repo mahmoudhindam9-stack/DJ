@@ -34,9 +34,13 @@ This standalone Gradle project under `linux-app/` is the native **Linux Desktop*
    - 100% free local hybrid AI mood classification, anti-repetition playlist generator, and harmonic/BPM next-track transition recommender.
    - Unified Online Music page combining **Albumaty** (Arabic), **Audius** (English, Afro/Afrobeat, Sudanese), and **Hiba Music** (Classics & Oldies) into one continuous mixed discovery & playback experience.
 
-5. **Independent Native Linux Auto-Updater (`LinuxAutoUpdater.kt`)**:
+5. **Live Radio Browser (`LinuxRadio.kt`)**:
+   - Searches the live Radio Browser directory with dedicated Egypt, South Sudan and World views, text search, refresh, codec/bitrate details, and favorite stations persisted locally.
+   - Tune in, add stations to the shared queue, load either DJ deck, and add a custom HTTP/HTTPS stream. Direct stream URLs and M3U/PLS playlist redirects are supported; playable formats still depend on the installed Java Sound decoders.
+6. **Independent Native Linux Auto-Updater (`LinuxAutoUpdater.kt`)**:
    - Queries GitHub Releases for `mahmoudhindam9-stack/DJ`, strictly filtering for Linux releases (`android-linux-v*` / `linux-v*` with `.deb` assets matching host architecture) and ignoring Android `.apk` releases.
-   - Supports startup & 6-hour periodic background checks, manual check, Stable/Beta channels, background download, **SHA-256 checksum verification**, pre-upgrade library backup & rollback, one-click installation (`pkexec apt-get install`), and update history.
+   - Supports startup & 6-hour periodic checks, manual check, Stable/Beta channels, automatic download, **SHA-256 verification**, pre-upgrade library backup & rollback, and installation after verification using PolicyKit or an interactive sudo terminal on FydeOS/Crostini.
+   - Embeds the exact build/release version in the package so the updater recognizes an installed release and does not offer that same release again; restart the app after a successful package install to load the new code.
 
 ## Build, Test & Package Commands
 

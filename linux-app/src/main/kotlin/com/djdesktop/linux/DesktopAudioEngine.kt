@@ -11,8 +11,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.RandomAccessFile
+import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -718,8 +720,26 @@ class DesktopAudioEngine(
 
     private fun openPcmStream(track: DesktopTrack): AudioInputStream {
         val urlOrPath = track.effectiveStreamUrl
-        val sourceStream = if (track.isRemote || urlOrPath.startsWith("http://", true) || urlOrPath.startsWith("https://", true)) {
-            AudioSystem.getAudioInputStream(URI.create(urlOrPath).toURL())
+        val isRemote = track.isRemote ||
+            urlOrPath.startsWith("http://", true) ||
+            urlOrPath.startsWith("https://", true)
+        val sourceStream = if (isRemote) {
+            val connection = (URI.create(urlOrPath).toURL().openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 0
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "DJ-Linux-Audio/4.1.2")
+                setRequestProperty("Icy-MetaData", "0")
+                setRequestProperty("Accept", "audio/mpeg,audio/aac,audio/ogg,audio/*,*/*")
+            }
+            val remoteInput = BufferedInputStream(connection.getInputStream(), 64 * 1024)
+            try {
+                AudioSystem.getAudioInputStream(remoteInput)
+            } catch (error: Exception) {
+                runCatching { remoteInput.close() }
+                connection.disconnect()
+                throw error
+            }
         } else {
             AudioSystem.getAudioInputStream(File(urlOrPath))
         }
