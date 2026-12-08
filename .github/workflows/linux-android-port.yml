@@ -65,6 +65,13 @@ jobs:
           DEB="$(find linux-app/build/compose/binaries -type f -name '*.deb' -print -quit)"
           test -n "$DEB"
           DEB="$(realpath "$DEB")"
+          BASE_VER="$(grep -oP 'val baseLinuxVersion = "\K[^"]+' linux-app/build.gradle.kts | head -n 1)"
+          EXPECTED_VERSION="${BASE_VER}.${{ github.run_number }}"
+          BUILT_VERSION="$(dpkg-deb -f "$DEB" Version)"
+          test "$BUILT_VERSION" = "$EXPECTED_VERSION"
+          VERSION_RESOURCE="linux-app/build/resources/main/linux-version.properties"
+          test -f "$VERSION_RESOURCE"
+          grep -Fx "version=$EXPECTED_VERSION" "$VERSION_RESOURCE"
           PACKAGE_ROOT="$(mktemp -d)"
           dpkg-deb --raw-extract "$DEB" "$PACKAGE_ROOT"
           python3 - "$PACKAGE_ROOT/DEBIAN/preinst" <<'PY'
