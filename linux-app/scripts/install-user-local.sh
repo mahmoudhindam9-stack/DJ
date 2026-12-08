@@ -90,5 +90,9 @@ fi
 echo
 echo "DJ Linux $VERSION is now installed for your user."
 echo "No administrator password was required."
-echo "Starting the new version..."
-nohup "$WRAPPER" >/dev/null 2>&1 &
+if [[ "${DJ_USER_INSTALL_NO_START:-0}" == "1" ]]; then
+  echo "User-local installation verified; automatic launch skipped by the test harness."
+else
+  echo "Starting the new version..."
+  nohup "$WRAPPER" >/dev/null 2>&1 &
+fi
