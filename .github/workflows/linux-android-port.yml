@@ -194,6 +194,7 @@ jobs:
             linux-app/build/compose/binaries/**/*.deb
             linux-app/build/compose/binaries/**/SHA256SUMS.txt
             linux-app/build/compose/binaries/**/linux-release-manifest.json
+            linux-app/scripts/install-user-local.sh
           if-no-files-found: error
           retention-days: 14
 
@@ -211,7 +212,7 @@ jobs:
             - Playlists & Queue: create, play, reorder, queue, and add tracks to saved playlists; import/export M3U8.
             - Playback modes: Sequential, Shuffle, Repeat One, and Repeat All.
             - Live Radio Browser directory with Egypt, South Sudan and World searches, persistent favorites, queue and DJ deck routing.
-            - Native Linux updater with automatic download, SHA-256 verification, privileged installation (PolicyKit or interactive sudo terminal), and restart-to-apply.
+            - Native Linux updater with automatic download, SHA-256 verification, password-free user-local installation, and restart-to-apply.
             - Unified Continuous Online Music Hub & 100% Free Local AI Mood System.
 
             **Package:** `${{ steps.linux_meta.outputs.deb_name }}` (`amd64`)
@@ -220,6 +221,7 @@ jobs:
             linux-app/build/compose/binaries/**/*.deb
             linux-app/build/compose/binaries/**/SHA256SUMS.txt
             linux-app/build/compose/binaries/**/linux-release-manifest.json
+            linux-app/scripts/install-user-local.sh
           overwrite_files: true
           make_latest: false
         env:

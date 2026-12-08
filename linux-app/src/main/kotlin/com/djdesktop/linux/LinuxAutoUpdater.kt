@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -558,8 +557,8 @@ class LinuxAutoUpdater(
             _state.value = _state.value.copy(
                 phase = LinuxUpdaterPhase.INSTALLING,
                 restartRequired = false,
-                statusMessageEn = "Backing up your library and requesting system authorization...",
-                statusMessageAr = "جارٍ حفظ نسخة احتياطية من مكتبتك وطلب صلاحية النظام..."
+                statusMessageEn = "Backing up your library and installing the verified update into your user profile (no admin password required)...",
+                statusMessageAr = "جارٍ حفظ نسخة احتياطية وتثبيت التحديث الموثق داخل حساب المستخدم دون كلمة مرور مدير النظام..."
             )
 
             val backupFile = File(backupsDir, "pre_upgrade_v${currentVersion}_backup.json")
@@ -584,127 +583,34 @@ class LinuxAutoUpdater(
                 return@launch
             }
 
-            val installedWithPkexec = withContext(Dispatchers.IO) {
+            val localInstall = withContext(Dispatchers.IO) {
                 runCatching {
-                    val installLog = File(updatesDir, "install-${release.cleanVersion}.log")
-                    val process = ProcessBuilder(
-                        "pkexec", "apt-get", "install", "-y", "--allow-downgrades", pkgFile.absolutePath
-                    ).redirectOutput(installLog).redirectErrorStream(true).start()
-                    if (process.waitFor(75, TimeUnit.SECONDS)) {
-                        process.exitValue() == 0
-                    } else {
-                        process.destroy()
-                        if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
-                        false
-                    }
-                }.getOrDefault(false)
-            }
-
-            if (installedWithPkexec) {
-                markUpdateInstalled(release, currentHash)
-                return@launch
-            }
-
-            // FydeOS/Crostini may not have a PolicyKit agent. Request sudo in an interactive terminal.
-            val markerFile = File(updatesDir, "installed-${release.cleanVersion}.marker")
-            markerFile.delete()
-            val scriptFile = createInteractiveInstallScript(pkgFile, markerFile, release, currentHash)
-            val terminalOpened = launchInteractiveInstallTerminal(scriptFile)
-
-            if (terminalOpened) {
-                val installCommand = "sudo apt-get install -y --allow-downgrades \"${pkgFile.absolutePath}\""
-                _state.value = _state.value.copy(
-                    phase = LinuxUpdaterPhase.INSTALLING,
-                    terminalInstallCommand = installCommand,
-                    statusMessageEn = "A terminal is open. Enter your Linux password there to finish installing v${release.cleanVersion}.",
-                    statusMessageAr = "تم فتح الطرفية. أدخل كلمة مرور Linux هناك لإكمال تثبيت الإصدار v${release.cleanVersion}."
-                )
-                val markerContent = withTimeoutOrNull(10 * 60 * 1000L) {
-                    while (!markerFile.isFile) delay(1_000L)
-                    markerFile.readText(Charsets.UTF_8).trim()
-                }
-                val expectedMarker = "${release.cleanVersion}|$currentHash"
-                if (markerContent == expectedMarker) {
-                    markUpdateInstalled(release, currentHash)
-                } else {
-                    _state.value = _state.value.copy(
-                        phase = LinuxUpdaterPhase.READY_TO_INSTALL,
-                        history = loadUpdateHistory(),
-                        terminalInstallCommand = installCommand,
-                        statusMessageEn = "The terminal has not confirmed a successful install. Complete it there, then restart DJ.",
-                        statusMessageAr = "لم تؤكد الطرفية نجاح التثبيت بعد. أكمل التثبيت هناك ثم أعد تشغيل DJ."
+                    LinuxUserSpaceInstaller.installDebPackage(
+                        packageFile = pkgFile,
+                        version = release.cleanVersion,
+                        homeDirectory = File(System.getProperty("user.home"))
                     )
                 }
-            } else {
-                val command = "sudo apt-get install -y --allow-downgrades \"${pkgFile.absolutePath}\""
+            }
+
+            localInstall.onSuccess {
+                runCatching {
+                    installMarker.writeText(
+                        "${release.cleanVersion}|$currentHash",
+                        Charsets.UTF_8
+                    )
+                }
+                markUpdateInstalled(release, currentHash)
+            }.onFailure { error ->
                 _state.value = _state.value.copy(
-                    phase = LinuxUpdaterPhase.READY_TO_INSTALL,
+                    phase = LinuxUpdaterPhase.ERROR,
                     history = loadUpdateHistory(),
-                    terminalInstallCommand = command,
-                    statusMessageEn = "Download and SHA-256 verification succeeded, but no terminal app was found. Run the shown command in the Linux terminal.",
-                    statusMessageAr = "نجح التنزيل والتحقق من SHA-256، لكن لم أجد تطبيق طرفية لطلب كلمة المرور. نفّذ الأمر الظاهر في طرفية Linux."
+                    terminalInstallCommand = "",
+                    statusMessageEn = "The verified package could not be installed into your user profile: ${error.message ?: "Unknown error"}. No administrator password was requested.",
+                    statusMessageAr = "تعذر تثبيت الحزمة الموثقة داخل حساب المستخدم: ${error.message ?: "خطأ غير معروف"}. لم يتم طلب كلمة مرور المدير."
                 )
-                runCatching { ProcessBuilder("xdg-open", pkgFile.absolutePath).start() }
             }
         }
-    }
-
-    private fun createInteractiveInstallScript(
-        packageFile: File,
-        markerFile: File,
-        release: LinuxReleaseInfo,
-        sha256: String
-    ): File {
-        val script = File(updatesDir, "install-${release.cleanVersion}.sh")
-        val markerTemp = File(markerFile.parentFile, markerFile.name + ".tmp")
-        val body = """
-            #!/bin/sh
-            set +e
-            PACKAGE=${shellQuote(packageFile.absolutePath)}
-            MARKER=${shellQuote(markerFile.absolutePath)}
-            MARKER_TMP=${shellQuote(markerTemp.absolutePath)}
-            EXPECTED=${shellQuote("${release.cleanVersion}|$sha256")}
-            echo "Installing DJ Linux ${release.cleanVersion}"
-            echo "The package was SHA-256 verified before this step."
-            sudo apt-get install -y --allow-downgrades "${'$'}PACKAGE"
-            RESULT=${'$'}?
-            if [ "${'$'}RESULT" -eq 0 ]; then
-              printf '%s\n' "${'$'}EXPECTED" > "${'$'}MARKER_TMP"
-              mv -f "${'$'}MARKER_TMP" "${'$'}MARKER"
-              echo "DJ Linux update installed successfully."
-            else
-              echo "Installation failed with exit code ${'$'}RESULT."
-            fi
-            echo
-            echo "Press Enter to close this window."
-            read -r _
-            exit "${'$'}RESULT"
-        """.trimIndent() + "\n"
-        script.writeText(body, Charsets.UTF_8)
-        script.setExecutable(true, true)
-        return script
-    }
-
-    private fun shellQuote(value: String): String =
-        "'" + value.replace("'", "'\\''") + "'"
-
-    private fun launchInteractiveInstallTerminal(script: File): Boolean {
-        val command = "exec ${shellQuote(script.absolutePath)}"
-        val candidates = listOf(
-            listOf("x-terminal-emulator", "-e", "bash", "-lc", command),
-            listOf("gnome-terminal", "--", "bash", "-lc", command),
-            listOf("xfce4-terminal", "--hold", "--command", "bash -lc ${shellQuote(script.absolutePath)}"),
-            listOf("konsole", "-e", "bash", "-lc", command),
-            listOf("xterm", "-e", "bash", "-lc", command)
-        )
-        for (candidate in candidates) {
-            val launched = runCatching {
-                ProcessBuilder(candidate).redirectErrorStream(true).start()
-                true
-            }.getOrDefault(false)
-            if (launched) return true
-        }
-        return false
     }
 
     private fun markUpdateInstalled(release: LinuxReleaseInfo, sha256: String) {
@@ -721,8 +627,8 @@ class LinuxAutoUpdater(
             phase = LinuxUpdaterPhase.UP_TO_DATE,
             restartRequired = true,
             history = loadUpdateHistory(),
-            statusMessageEn = "DJ Linux v${release.cleanVersion} is installed. Restart the app to load the new version.",
-            statusMessageAr = "تم تثبيت DJ Linux v${release.cleanVersion}. أعد تشغيل البرنامج لتشغيل الإصدار الجديد."
+            statusMessageEn = "DJ Linux v${release.cleanVersion} is installed in your user profile. Restart the app to load the new version.",
+            statusMessageAr = "تم تثبيت DJ Linux v${release.cleanVersion} داخل حساب المستخدم. أعد تشغيل البرنامج لتشغيل الإصدار الجديد."
         )
     }
 
