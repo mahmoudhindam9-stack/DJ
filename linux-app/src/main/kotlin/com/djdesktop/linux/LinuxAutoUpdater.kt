@@ -89,7 +89,7 @@ class LinuxAutoUpdater(
     private val currentVersion: String = CURRENT_LINUX_VERSION
 ) {
     companion object {
-        const val CURRENT_LINUX_VERSION = "4.1.0"
+        const val CURRENT_LINUX_VERSION = "4.1.1"
         const val GITHUB_REPO = "mahmoudhindam9-stack/DJ"
         const val RELEASES_API_URL = "https://api.github.com/repos/$GITHUB_REPO/releases?per_page=25"
         private const val PERIODIC_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L // 6 hours
