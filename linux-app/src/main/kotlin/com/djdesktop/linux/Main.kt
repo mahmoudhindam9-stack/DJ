@@ -651,7 +651,7 @@ private fun DjDesktopRootApp(
                                 playbackQueue = emptyList()
                                 queueIndex = -1
                             },
-                            onNextTrack = { playNextTrack() }
+                            onNextTrack = { playNextTrack() },
                             onPlaybackModeChange = { playbackMode = it }
                         )
 
