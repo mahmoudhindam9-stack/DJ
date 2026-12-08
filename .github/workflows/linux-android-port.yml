@@ -142,6 +142,32 @@ jobs:
           if grep -Eqi "t64" <<< "$DEPENDS"; then echo "Unexpected t64 dependency in Debian package: $DEPENDS"; exit 1; fi
           ARCH="$(dpkg-deb -f "$DEB" Architecture)"
           test "$ARCH" = "amd64"
+
+          # Exercise the same no-sudo bootstrap that existing FydeOS users will run once.
+          USER_BOOTSTRAP_HOME="$(mktemp -d)"
+          USER_BOOTSTRAP_SCRIPT="$RUNNER_TEMP/install-user-local.sh"
+          PACKAGE_SHA256="$(sha256sum "$DEB" | awk '{print $1}')"
+          sed "s/__DJ_PACKAGE_SHA256__/$PACKAGE_SHA256/g" linux-app/scripts/install-user-local.sh > "$USER_BOOTSTRAP_SCRIPT"
+          chmod +x "$USER_BOOTSTRAP_SCRIPT"
+          HOME="$USER_BOOTSTRAP_HOME" DJ_USER_INSTALL_NO_START=1 bash "$USER_BOOTSTRAP_SCRIPT" "$DEB"
+          USER_LOCAL_LAUNCHER="$USER_BOOTSTRAP_HOME/.local/bin/dj-desktop-android-port"
+          USER_LOCAL_DESKTOP="$USER_BOOTSTRAP_HOME/.local/share/applications/dj-desktop-android-port.desktop"
+          test -x "$USER_LOCAL_LAUNCHER"
+          test -f "$USER_LOCAL_DESKTOP"
+          grep -F "Exec=\"$USER_LOCAL_LAUNCHER\"" "$USER_LOCAL_DESKTOP"
+          set +e
+          HOME="$USER_BOOTSTRAP_HOME" xvfb-run -a timeout --signal=TERM --kill-after=3s 18s "$USER_LOCAL_LAUNCHER" 2>&1 | tee "$RUNNER_TEMP/dj-linux-user-local-smoke.log"
+          USER_LOCAL_STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$USER_LOCAL_STATUS" -ne 124 ] && [ "$USER_LOCAL_STATUS" -ne 0 ]; then
+            cat "$RUNNER_TEMP/dj-linux-user-local-smoke.log"
+            exit "$USER_LOCAL_STATUS"
+          fi
+          if grep -Eqi "Exception in thread|UnsatisfiedLinkError|NoClassDefFoundError" "$RUNNER_TEMP/dj-linux-user-local-smoke.log"; then
+            cat "$RUNNER_TEMP/dj-linux-user-local-smoke.log"
+            exit 1
+          fi
+
           sudo apt-get install -y "$DEB"
           set +e
           xvfb-run -a timeout --signal=TERM --kill-after=3s 18s dj-desktop-android-port 2>&1 | tee "$RUNNER_TEMP/dj-linux-smoke.log"
@@ -170,6 +196,8 @@ jobs:
           REL_VER="${BASE_VER}.${{ github.run_number }}"
           REL_TAG="android-linux-v${REL_VER}"
           SHA256="$(sha256sum "$DEB" | awk '{print $1}')"
+          sed "s/__DJ_PACKAGE_SHA256__/$SHA256/g" linux-app/scripts/install-user-local.sh > "$DEB_DIR/install-user-local.sh"
+          chmod +x "$DEB_DIR/install-user-local.sh"
           (cd "$DEB_DIR" && sha256sum "$DEB_NAME" > SHA256SUMS.txt)
           cat > "$DEB_DIR/linux-release-manifest.json" <<EOF
           {
@@ -194,6 +222,7 @@ jobs:
             linux-app/build/compose/binaries/**/*.deb
             linux-app/build/compose/binaries/**/SHA256SUMS.txt
             linux-app/build/compose/binaries/**/linux-release-manifest.json
+            linux-app/build/compose/binaries/**/install-user-local.sh
           if-no-files-found: error
           retention-days: 14
 
@@ -211,7 +240,7 @@ jobs:
             - Playlists & Queue: create, play, reorder, queue, and add tracks to saved playlists; import/export M3U8.
             - Playback modes: Sequential, Shuffle, Repeat One, and Repeat All.
             - Live Radio Browser directory with Egypt, South Sudan and World searches, persistent favorites, queue and DJ deck routing.
-            - Native Linux updater with automatic download, SHA-256 verification, privileged installation (PolicyKit or interactive sudo terminal), and restart-to-apply.
+            - Native Linux updater with automatic download, SHA-256 verification, password-free user-local installation, and restart-to-apply.
             - Unified Continuous Online Music Hub & 100% Free Local AI Mood System.
 
             **Package:** `${{ steps.linux_meta.outputs.deb_name }}` (`amd64`)
@@ -220,6 +249,7 @@ jobs:
             linux-app/build/compose/binaries/**/*.deb
             linux-app/build/compose/binaries/**/SHA256SUMS.txt
             linux-app/build/compose/binaries/**/linux-release-manifest.json
+            linux-app/build/compose/binaries/**/install-user-local.sh
           overwrite_files: true
           make_latest: false
         env:
