@@ -3,6 +3,8 @@ package com.djdesktop.linux
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
+import java.util.Base64
+import java.util.prefs.Preferences
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -64,6 +66,7 @@ data class DspEffectParameters(
     val hpfResonanceQ: Float = 1.1f,
     // 8. Bass & Stereo Enhancement
     val subBassBoostDb: Float = 0f,
+    val trebleClarityPercent: Float = 0f,
     val stereoWidth: Float = 1.0f, // 0 = mono, 1 = normal, 2 = ultra-wide
     val panBalance: Float = 0.0f,  // -1 = Left, 0 = Center, +1 = Right
     val softLimiterEnabled: Boolean = true,
@@ -81,28 +84,91 @@ data class DeckThreeBandEq(
 )
 
 object DesktopEqualizerState {
-    val frequencies = listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
+    val frequencies = listOf(31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
 
+    // The first 15 presets follow the Pro Studio Equalizer quick-preset strip.
     val presets: Map<String, List<Float>> = linkedMapOf(
         "Flat" to List(10) { 0f },
-        "Club" to listOf(4f, 6f, 4f, 1f, 0f, 0f, 2f, 4f, 5f, 3f),
         "Bass Boost" to listOf(7f, 6f, 5f, 2f, 0f, 0f, 0f, 1f, 2f, 2f),
+        "Treble Boost" to listOf(-2f, -2f, -1f, 0f, 0f, 1f, 3f, 5f, 7f, 8f),
         "Vocal" to listOf(-2f, -1f, 0f, 2f, 5f, 6f, 4f, 2f, 0f, -1f),
         "Rock" to listOf(5f, 4f, 2f, -1f, -2f, 0f, 3f, 5f, 6f, 5f),
         "Pop" to listOf(-1f, 2f, 4f, 5f, 3f, 0f, 1f, 3f, 4f, 3f),
         "Jazz" to listOf(3f, 2f, 1f, 2f, -1f, -1f, 0f, 2f, 3f, 4f),
+        "Electronic" to listOf(4f, 3f, 1f, -1f, 0f, 2f, 1f, 3f, 4f, 4f),
+        "Classical" to listOf(4f, 3f, 2f, 1f, -2f, -2f, 0f, 2f, 4f, 5f),
+        "Hip Hop" to listOf(6f, 5f, 3f, 1f, -1f, 0f, 1f, 2f, 3f, 3f),
+        "Dance" to listOf(5f, 4f, 2f, 0f, 1f, 2f, 3f, 4f, 4f, 3f),
+        "Live" to listOf(2f, 2f, 1f, 0f, 1f, 2f, 3f, 2f, 1f, 0f),
+        "Club" to listOf(4f, 6f, 4f, 1f, 0f, 0f, 2f, 4f, 5f, 3f),
         "Acoustic" to listOf(4f, 3f, 1f, 1f, 2f, 1f, 3f, 4f, 3f, 2f),
+        "Techno" to listOf(5f, 4f, 2f, 0f, -1f, 1f, 3f, 5f, 6f, 5f),
         "Arabic Tarab / Oud" to listOf(3f, 4f, 2f, 1f, 4f, 5f, 3f, 2f, 3f, 2f),
         "Sudanese Groove" to listOf(5f, 6f, 3f, 1f, 2f, 4f, 3f, 2f, 4f, 3f),
         "Afrobeat Punch" to listOf(6f, 7f, 4f, 0f, -1f, 2f, 4f, 5f, 5f, 4f),
         "Late Night Warmth" to listOf(4f, 5f, 3f, 1f, 0f, -1f, -2f, -1f, 1f, 2f)
     )
 
+    private val preferences = Preferences.userNodeForPackage(DesktopEqualizerState::class.java)
+    private val _savedPresets = MutableStateFlow(loadSavedPresets())
+    val savedPresets: StateFlow<Map<String, List<Float>>> = _savedPresets
+
+    private val _graphicEqEnabled = MutableStateFlow(true)
+    val graphicEqEnabled: StateFlow<Boolean> = _graphicEqEnabled
+
     private val _bandsDb = MutableStateFlow(List(10) { 0f })
     val bandsDb: StateFlow<List<Float>> = _bandsDb
 
     private val _activePresetName = MutableStateFlow("Flat")
     val activePresetName: StateFlow<String> = _activePresetName
+
+    private fun loadSavedPresets(): Map<String, List<Float>> {
+        val raw = preferences.get("savedEqPresetsV1", "")
+        return raw.lineSequence().mapNotNull { line ->
+            runCatching {
+                val encodedName = line.substringBefore('\t', "")
+                val encodedValues = line.substringAfter('\t', "")
+                if (encodedName.isBlank() || encodedValues.isBlank()) return@mapNotNull null
+                val name = String(Base64.getUrlDecoder().decode(encodedName), Charsets.UTF_8)
+                val values = encodedValues.split(',').mapNotNull { it.toFloatOrNull() }
+                if (name.isBlank() || values.size != 10) null
+                else name to values.map { it.coerceIn(-15f, 15f) }
+            }.getOrNull()
+        }.toMap()
+    }
+
+    fun saveCurrentPreset(name: String): Boolean {
+        val cleanName = name.trim().take(40)
+        if (cleanName.isBlank()) return false
+        val updated = _savedPresets.value.toMutableMap()
+        updated[cleanName] = _bandsDb.value
+        val serialized = updated.entries.joinToString("\n") { (presetName, values) ->
+            val encodedName = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(presetName.toByteArray(Charsets.UTF_8))
+            "$encodedName\t" + values.joinToString(",")
+        }
+        return runCatching {
+            preferences.put("savedEqPresetsV1", serialized)
+            _savedPresets.value = updated
+            _activePresetName.value = cleanName
+            true
+        }.getOrDefault(false)
+    }
+
+    fun setGraphicEqEnabled(enabled: Boolean) {
+        if (_graphicEqEnabled.value != enabled) {
+            _graphicEqEnabled.value = enabled
+            version++
+        }
+    }
+
+    fun resetEqualizer(target: DspTarget) {
+        applyPreset("Flat")
+        updateFx(target) {
+            it.copy(preampDb = 0f, subBassBoostDb = 0f, trebleClarityPercent = 0f)
+        }
+        setGraphicEqEnabled(true)
+    }
 
     private val _masterFx = MutableStateFlow(DspEffectParameters())
     val masterFx: StateFlow<DspEffectParameters> = _masterFx
@@ -126,20 +192,20 @@ object DesktopEqualizerState {
     fun setBand(index: Int, gainDb: Float) {
         if (index !in 0 until 10) return
         val next = _bandsDb.value.toMutableList()
-        next[index] = gainDb.coerceIn(-12f, 12f)
+        next[index] = gainDb.coerceIn(-15f, 15f)
         _bandsDb.value = next
         _activePresetName.value = "Custom"
         version++
     }
 
     fun setAll(gainsDb: List<Float>, presetName: String = "Custom") {
-        _bandsDb.value = List(10) { idx -> gainsDb.getOrElse(idx) { 0f }.coerceIn(-12f, 12f) }
+        _bandsDb.value = List(10) { idx -> gainsDb.getOrElse(idx) { 0f }.coerceIn(-15f, 15f) }
         _activePresetName.value = presetName
         version++
     }
 
     fun applyPreset(name: String) {
-        val gains = presets[name] ?: return
+        val gains = _savedPresets.value[name] ?: presets[name] ?: return
         setAll(gains, name)
     }
 
@@ -224,6 +290,7 @@ object DesktopEqualizerState {
             append("  \"presetName\": \"${_activePresetName.value}\",\n")
             append("  \"target\": \"${target.name}\",\n")
             append("  \"bandsDb\": [${bands.joinToString(", ")}],\n")
+            append("  \"graphicEqEnabled\": ${_graphicEqEnabled.value},\n")
             append("  \"preampDb\": ${fx.preampDb},\n")
             append("  \"reverbEnabled\": ${fx.reverbEnabled},\n")
             append("  \"reverbRoomSize\": ${fx.reverbRoomSize},\n")
@@ -258,6 +325,7 @@ object DesktopEqualizerState {
             append("  \"hpfCutoffHz\": ${fx.hpfCutoffHz},\n")
             append("  \"hpfResonanceQ\": ${fx.hpfResonanceQ},\n")
             append("  \"subBassBoostDb\": ${fx.subBassBoostDb},\n")
+            append("  \"trebleClarityPercent\": ${fx.trebleClarityPercent},\n")
             append("  \"stereoWidth\": ${fx.stereoWidth},\n")
             append("  \"panBalance\": ${fx.panBalance},\n")
             append("  \"softLimiterEnabled\": ${fx.softLimiterEnabled},\n")
@@ -283,6 +351,7 @@ object DesktopEqualizerState {
             fun floatVal(key: String, def: Float): Float =
                 Regex("\"$key\"\\s*:\\s*([-0-9.]+)").find(text)?.groupValues?.get(1)?.toFloatOrNull() ?: def
 
+            setGraphicEqEnabled(boolVal("graphicEqEnabled", _graphicEqEnabled.value))
             updateFx(target) { cur ->
                 cur.copy(
                     preampDb = floatVal("preampDb", cur.preampDb),
@@ -319,6 +388,7 @@ object DesktopEqualizerState {
                     hpfCutoffHz = floatVal("hpfCutoffHz", cur.hpfCutoffHz),
                     hpfResonanceQ = floatVal("hpfResonanceQ", cur.hpfResonanceQ),
                     subBassBoostDb = floatVal("subBassBoostDb", cur.subBassBoostDb),
+                    trebleClarityPercent = floatVal("trebleClarityPercent", cur.trebleClarityPercent).coerceIn(0f, 100f),
                     stereoWidth = floatVal("stereoWidth", cur.stereoWidth),
                     panBalance = floatVal("panBalance", cur.panBalance),
                     softLimiterEnabled = boolVal("softLimiterEnabled", cur.softLimiterEnabled),
@@ -472,6 +542,8 @@ class RealTimeStereoDspChain(
     // Sub-bass enhancer (65 Hz low-shelf)
     private val subBassL = DspBiquadFilter()
     private val subBassR = DspBiquadFilter()
+    private val trebleClarityL = DspBiquadFilter()
+    private val trebleClarityR = DspBiquadFilter()
 
     // Resonant LPF & HPF
     private val lpfL = DspBiquadFilter()
@@ -539,12 +611,16 @@ class RealTimeStereoDspChain(
         val fx = DesktopEqualizerState.getFx(target)
 
         if (applyGraphicEq) {
+            val graphicEqOn = DesktopEqualizerState.graphicEqEnabled.value
             for (i in DesktopEqualizerState.frequencies.indices) {
                 val freq = DesktopEqualizerState.frequencies[i].toFloat()
-                val gain = gains[i]
+                val gain = if (graphicEqOn) gains[i] else 0f
                 eqBandsL[i].configurePeaking(sampleRate, freq, gain)
                 eqBandsR[i].configurePeaking(sampleRate, freq, gain)
             }
+            val trebleGain = if (graphicEqOn) fx.trebleClarityPercent.coerceIn(0f, 100f) * 0.12f else 0f
+            trebleClarityL.configureHighShelf(sampleRate, 7000f, trebleGain)
+            trebleClarityR.configureHighShelf(sampleRate, 7000f, trebleGain)
         }
 
         if (target == DspTarget.DECK_A || target == DspTarget.DECK_B) {
@@ -584,8 +660,10 @@ class RealTimeStereoDspChain(
         var l = frame[0]
         var r = frame[1]
 
-        // Preamp & Deck Trim
-        var linearPreamp = 10.0.pow(fx.preampDb / 20.0).toFloat()
+        // The EQ power switch bypasses EQ-specific preamp as well as the filters.
+        // Keep the independent DJ channel trim available when graphic EQ is off.
+        val graphicEqOn = applyGraphicEq && DesktopEqualizerState.graphicEqEnabled.value
+        var linearPreamp = 10.0.pow((if (graphicEqOn) fx.preampDb else 0f) / 20.0).toFloat()
         if (target == DspTarget.DECK_A || target == DspTarget.DECK_B) {
             val deckEq = if (target == DspTarget.DECK_A) DesktopEqualizerState.deckAEq.value else DesktopEqualizerState.deckBEq.value
             if (abs(deckEq.trimDb) > 0.05f) {
@@ -598,15 +676,17 @@ class RealTimeStereoDspChain(
         r *= linearPreamp
 
         // 10-Band Peaking Graphic EQ
-        if (applyGraphicEq) {
+        if (applyGraphicEq && DesktopEqualizerState.graphicEqEnabled.value) {
             for (i in eqBandsL.indices) {
                 l = eqBandsL[i].process(l)
                 r = eqBandsR[i].process(r)
             }
+            l = trebleClarityL.process(l)
+            r = trebleClarityR.process(r)
         }
 
         // Sub-Bass Enhancement
-        if (fx.subBassBoostDb > 0.05f) {
+        if (graphicEqOn && fx.subBassBoostDb > 0.05f) {
             l = subBassL.process(l)
             r = subBassR.process(r)
         }
