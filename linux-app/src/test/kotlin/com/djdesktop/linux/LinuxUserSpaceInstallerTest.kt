@@ -3,6 +3,7 @@ package com.djdesktop.linux
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
 
 class LinuxUserSpaceInstallerTest {
 
@@ -26,7 +27,7 @@ class LinuxUserSpaceInstallerTest {
             Icon=/opt/dj-desktop-android-port/lib/dj.png
         """.trimIndent()
         val launcher = File("/home/test/.local/bin/dj-desktop-android-port")
-        val root = createTempDir(prefix = "dj-user-local-test")
+        val root = Files.createTempDirectory("dj-user-local-test").toFile()
         try {
             File(root, "opt/dj-desktop-android-port/lib").mkdirs()
             File(root, "opt/dj-desktop-android-port/lib/dj.png").writeText("icon")
