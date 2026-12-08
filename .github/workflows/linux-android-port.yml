@@ -56,7 +56,7 @@ jobs:
 
       - name: Run Linux port tests and build Debian package
         run: |
-          ./gradlew -p linux-app test packageDeb --no-daemon
+          ./gradlew -p linux-app test packageDeb --no-daemon -PreleaseBuildNumber=${{ github.run_number }}
 
       - name: Smoke-test packaged Linux application
         shell: bash
@@ -159,7 +159,7 @@ jobs:
           test -n "$DEB"
           DEB_DIR="$(dirname "$DEB")"
           DEB_NAME="$(basename "$DEB")"
-          BASE_VER="$(grep -oP 'version\s*=\s*"\K[^"]+' linux-app/build.gradle.kts | head -n 1)"
+          BASE_VER="$(grep -oP 'val baseLinuxVersion = "\K[^"]+' linux-app/build.gradle.kts | head -n 1)"
           REL_VER="${BASE_VER}.${{ github.run_number }}"
           REL_TAG="android-linux-v${REL_VER}"
           SHA256="$(sha256sum "$DEB" | awk '{print $1}')"
@@ -203,8 +203,9 @@ jobs:
             - Main Player: Previous/Next, 10-second seek controls, persistent CUE marker, and automatic queue advancement.
             - Playlists & Queue: create, play, reorder, queue, and add tracks to saved playlists; import/export M3U8.
             - Playback modes: Sequential, Shuffle, Repeat One, and Repeat All.
+            - Live Radio Browser directory with Egypt, South Sudan and World searches, persistent favorites, queue and DJ deck routing.
+            - Native Linux updater with automatic download, SHA-256 verification, privileged installation (PolicyKit or interactive sudo terminal), and restart-to-apply.
             - Unified Continuous Online Music Hub & 100% Free Local AI Mood System.
-            - Native Linux Auto-Updater with SHA-256 verification.
 
             **Package:** `${{ steps.linux_meta.outputs.deb_name }}` (`amd64`)
             **SHA256:** `${{ steps.linux_meta.outputs.sha256 }}`
