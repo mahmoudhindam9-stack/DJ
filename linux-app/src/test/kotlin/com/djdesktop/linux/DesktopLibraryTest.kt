@@ -45,8 +45,8 @@ class DesktopLibraryTest {
         DesktopEqualizerState.setBand(1, 10f)
         DesktopEqualizerState.setBand(2, -16f)
 
-        assertEquals(12f, DesktopEqualizerState.bandsDb.value[0], 0.001f)
-        assertEquals(-12f, DesktopEqualizerState.bandsDb.value[2], 0.001f)
+        assertEquals(15f, DesktopEqualizerState.bandsDb.value[0], 0.001f)
+        assertEquals(-15f, DesktopEqualizerState.bandsDb.value[2], 0.001f)
         val boostedSubDb = DesktopEqualizerState.evaluateFrequencyResponseDb(31f)
         assertTrue("Expected boosted response at 31 Hz, got $boostedSubDb", boostedSubDb > 6f)
         DesktopEqualizerState.applyPreset("Flat")
