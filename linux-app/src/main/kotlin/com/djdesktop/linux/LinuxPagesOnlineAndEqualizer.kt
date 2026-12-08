@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,18 +22,23 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.launch
 import java.io.File
 import javax.swing.JFileChooser
+import javax.swing.JOptionPane
 import kotlin.math.pow
 
 @Composable
@@ -684,7 +691,9 @@ fun ProEqualizerAndDspPage(
 ) {
     var selectedTarget by remember { mutableStateOf(DspTarget.MASTER) }
     val bands by DesktopEqualizerState.bandsDb.collectAsState()
+    val savedPresets by DesktopEqualizerState.savedPresets.collectAsState()
     val presetName by DesktopEqualizerState.activePresetName.collectAsState()
+    val eqEnabled by DesktopEqualizerState.graphicEqEnabled.collectAsState()
     val masterFx by DesktopEqualizerState.masterFx.collectAsState()
     val deckAFx by DesktopEqualizerState.deckAFx.collectAsState()
     val deckBFx by DesktopEqualizerState.deckBFx.collectAsState()
@@ -695,189 +704,243 @@ fun ProEqualizerAndDspPage(
         DspTarget.DECK_B -> deckBFx
     }
 
-    val freqLabels = remember { listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k") }
+    val freqLabels = remember { listOf("31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k") }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Header + Target Routing (Master / Deck A / Deck B) + Preset Export/Import
+        // Compact Pro Studio header with preset and file actions.
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(Modifier.weight(1f)) {
                 Text(
-                    if (isArabic) "المعادل الرسومي الاحترافي ومؤثرات الصوت الحقيقية (Real-Time DSP Equalizer & FX)"
-                    else "Professional Graphical Equalizer & Real-Time Audio DSP Effects",
-                    fontSize = 22.sp,
+                    if (isArabic) "معادل استوديو احترافي (10 نطاقات)"
+                    else "Pro Studio Equalizer (10-Band EQ)",
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Black
                 )
                 Text(
-                    if (isArabic) "معالجة صوتية فورية حقيقية لـ 10 نطاقات تردد + 8 وحدات مؤثرات DSP مستقلة لكل Deck والمخرج الرئيسي"
-                    else "Genuine real-time PCM biquad filtering across 10 bands + 8 independent DSP effect processors for Deck A, Deck B, and Master",
-                    fontSize = 11.sp,
+                    if (isArabic) "الإعداد النشط: $presetName • اسحب مقابض التردد لضبط الصوت"
+                    else "Active Preset: $presetName • Drag vertical faders to sculpt sound",
+                    fontSize = 10.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DspTarget.entries.forEach { target ->
-                    FilterChip(
-                        selected = selectedTarget == target,
-                        onClick = { selectedTarget = target },
-                        label = {
-                            Text(
-                                when (target) {
-                                    DspTarget.MASTER -> if (isArabic) "المخرج الرئيسي Master" else "Master Bus"
-                                    DspTarget.DECK_A -> "Deck A FX"
-                                    DspTarget.DECK_B -> "Deck B FX"
-                                }
-                            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(
+                    onClick = {
+                        val name = JOptionPane.showInputDialog(
+                            null,
+                            if (isArabic) "اسم الإعداد الجديد" else "Name this EQ preset",
+                            if (isArabic) "حفظ الإعداد" else "Save Preset",
+                            JOptionPane.PLAIN_MESSAGE
+                        )
+                        if (!name.isNullOrBlank()) DesktopEqualizerState.saveCurrentPreset(name)
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) { Text(if (isArabic) "حفظ إعداد" else "Save Preset", fontSize = 11.sp) }
+                OutlinedButton(
+                    onClick = { DesktopEqualizerState.resetEqualizer(selectedTarget) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) { Text(if (isArabic) "تصفير (Flat)" else "Reset (Flat)", fontSize = 11.sp) }
+                OutlinedButton(
+                    onClick = {
+                        val chooser = JFileChooser().apply {
+                            dialogTitle = "Export DSP & EQ Preset (.json)"
+                            selectedFile = File("DJ-DSP-Preset.json")
                         }
-                    )
-                }
-                OutlinedButton(onClick = {
-                    val chooser = JFileChooser().apply {
-                        dialogTitle = "Export DSP & EQ Preset (.json)"
-                        selectedFile = File("DJ-DSP-Preset.json")
-                    }
-                    if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
-                        DesktopEqualizerState.exportConfigurationToJson(chooser.selectedFile, selectedTarget)
-                    }
-                }) {
-                    Text(if (isArabic) "تصدير JSON" else "Export JSON", fontSize = 11.sp)
-                }
-                OutlinedButton(onClick = {
-                    val chooser = JFileChooser().apply {
-                        dialogTitle = "Import DSP & EQ Preset (.json)"
-                    }
-                    if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION && chooser.selectedFile != null) {
-                        DesktopEqualizerState.importConfigurationFromJson(chooser.selectedFile, selectedTarget)
-                    }
-                }) {
-                    Text(if (isArabic) "استيراد JSON" else "Import JSON", fontSize = 11.sp)
-                }
+                        if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
+                            DesktopEqualizerState.exportConfigurationToJson(chooser.selectedFile, selectedTarget)
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) { Text(if (isArabic) "تصدير" else "Export", fontSize = 11.sp) }
+                OutlinedButton(
+                    onClick = {
+                        val chooser = JFileChooser().apply { dialogTitle = "Import DSP & EQ Preset (.json)" }
+                        if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION && chooser.selectedFile != null) {
+                            DesktopEqualizerState.importConfigurationFromJson(chooser.selectedFile, selectedTarget)
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) { Text(if (isArabic) "استيراد" else "Import", fontSize = 11.sp) }
+                Button(
+                    onClick = { DesktopEqualizerState.setGraphicEqEnabled(!eqEnabled) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (eqEnabled) Color(0xFF2863F6) else Color(0xFF475569)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                ) { Text(if (eqEnabled) "⏻ ON" else "⏻ OFF", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
             }
         }
 
-        // Preset Chips Bar
+        // Preserve routing for the three independent processing targets.
         Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            DesktopEqualizerState.presets.keys.forEach { name ->
+            Text(if (isArabic) "المعالجة:" else "TARGET:", fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            DspTarget.entries.forEach { target ->
                 FilterChip(
-                    selected = presetName == name,
-                    onClick = { DesktopEqualizerState.applyPreset(name) },
-                    label = { Text(name, fontSize = 11.sp) }
+                    selected = selectedTarget == target,
+                    onClick = { selectedTarget = target },
+                    label = {
+                        Text(
+                            when (target) {
+                                DspTarget.MASTER -> if (isArabic) "الرئيسي" else "Master"
+                                DspTarget.DECK_A -> "Deck A"
+                                DspTarget.DECK_B -> "Deck B"
+                            },
+                            fontSize = 10.sp
+                        )
+                    }
                 )
             }
         }
 
-        // Android-Style Interactive Frequency-Response Curve + 10-Band Sliders
-        Surface(color = panelColor, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(18.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+        // One-tap studio presets, including custom presets saved on this device.
+        Surface(
+            color = panelColor,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, Color(0xFF22304A)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(if (isArabic) "الإعدادات:" else "PRESETS:", fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                (DesktopEqualizerState.presets.keys + savedPresets.keys).distinct().forEach { name ->
+                    FilterChip(
+                        selected = presetName == name,
+                        onClick = { DesktopEqualizerState.applyPreset(name) },
+                        label = { Text(name, fontSize = 10.sp) }
+                    )
+                }
+            }
+        }
+
+        // Ten vertical faders with a zero reference line, matching the requested studio layout.
+        Surface(
+            color = panelColor,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, Color(0xFF22304A)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (isArabic) "منحنى الاستجابة الترددية التفاعلي (20 Hz – 20 kHz)"
-                        else "LIVE COMPOSITE FREQUENCY RESPONSE CURVE (20 Hz – 20 kHz)",
+                        if (isArabic) "نطاقات التردد (10 نطاقات)" else "Frequency Bands (10-Band Graphic EQ)",
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = accentColor
+                        fontWeight = FontWeight.Bold
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Preamp: ${"%.1f".format(fx.preampDb)} dB", fontSize = 11.sp)
-                        Slider(
-                            value = fx.preampDb,
-                            onValueChange = { v -> DesktopEqualizerState.updateFx(selectedTarget) { it.copy(preampDb = v) } },
-                            valueRange = -12f..12f,
-                            modifier = Modifier.width(140.dp)
-                        )
-                    }
+                    Text("Min: -15 dB     Center: 0 dB     Max: +15 dB", fontSize = 9.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-
-                // Frequency Response Curve Canvas
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(145.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF0A0D13))
-                        .padding(12.dp)
-                ) {
-                    val w = size.width
-                    val h = size.height
-                    val midY = h * 0.5f
-
-                    // Reference grid lines (-12dB, 0dB, +12dB)
-                    drawLine(Color.White.copy(alpha = 0.14f), Offset(0f, midY), Offset(w, midY), strokeWidth = 1f)
-                    drawLine(Color.White.copy(alpha = 0.06f), Offset(0f, h * 0.2f), Offset(w, h * 0.2f), strokeWidth = 1f)
-                    drawLine(Color.White.copy(alpha = 0.06f), Offset(0f, h * 0.8f), Offset(w, h * 0.8f), strokeWidth = 1f)
-
-                    val path = Path()
-                    val fillPath = Path()
-                    val steps = 140
-                    for (i in 0..steps) {
-                        val normX = i.toFloat() / steps.toFloat()
-                        val freq = (20.0 * (1000.0).pow(normX.toDouble())).toFloat()
-                        val db = DesktopEqualizerState.evaluateFrequencyResponseDb(freq, selectedTarget)
-                        val x = normX * w
-                        val y = (midY - (db / 18f) * (h * 0.45f)).coerceIn(2f, h - 2f)
-                        if (i == 0) {
-                            path.moveTo(x, y)
-                            fillPath.moveTo(x, midY)
-                            fillPath.lineTo(x, y)
-                        } else {
-                            path.lineTo(x, y)
-                            fillPath.lineTo(x, y)
-                        }
-                    }
-                    fillPath.lineTo(w, midY)
-                    fillPath.close()
-
-                    drawPath(
-                        path = fillPath,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(accentColor.copy(alpha = 0.36f), Color.Transparent)
-                        )
-                    )
-                    drawPath(
-                        path = path,
-                        color = accentColor,
-                        style = Stroke(width = 3f)
-                    )
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                // 10-Band EQ Sliders
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    freqLabels.forEachIndexed { idx, label ->
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.width(84.dp).padding(horizontal = 4.dp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    freqLabels.forEachIndexed { index, label ->
+                        Surface(
+                            color = panelRaisedColor,
+                            shape = RoundedCornerShape(11.dp),
+                            border = BorderStroke(1.dp, Color(0xFF243553)),
+                            modifier = Modifier.weight(1f).height(292.dp)
                         ) {
-                            Text(
-                                "${if (bands[idx] >= 0) "+" else ""}${bands[idx].toInt()} dB",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = accentColor
-                            )
-                            Slider(
-                                value = bands[idx],
-                                onValueChange = { DesktopEqualizerState.setBand(idx, it) },
-                                valueRange = -12f..12f
-                            )
-                            Text("$label Hz", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Column(
+                                Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 7.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Surface(color = Color(0xFF10264B), shape = RoundedCornerShape(4.dp)) {
+                                    Text(
+                                        "%+.1f".format(bands[index]),
+                                        Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF38BDF8)
+                                    )
+                                }
+                                VerticalEqFader(
+                                    value = bands[index],
+                                    accentColor = accentColor,
+                                    onValueChange = { DesktopEqualizerState.setBand(index, it) },
+                                    modifier = Modifier.fillMaxWidth().weight(1f)
+                                )
+                                Text("$label Hz", fontSize = 9.sp, fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            }
                         }
+                    }
+                }
+            }
+        }
+
+        // Preamp, low-frequency boost, and high-frequency clarity controls.
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Surface(color = panelColor, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Color(0xFF22304A)),
+                modifier = Modifier.weight(1f).height(94.dp)) {
+                Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(if (isArabic) "كسب ما قبل التضخيم" else "Preamp Gain", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("%.1f dB".format(fx.preampDb), fontSize = 10.sp, color = accentColor, fontWeight = FontWeight.Bold)
+                    }
+                    Slider(
+                        value = fx.preampDb,
+                        onValueChange = { v -> DesktopEqualizerState.updateFx(selectedTarget) { it.copy(preampDb = v) } },
+                        valueRange = -12f..12f,
+                        modifier = Modifier.fillMaxWidth().height(24.dp)
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("-12 dB", fontSize = 8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("0 dB", fontSize = 8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("+12 dB", fontSize = 8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            Surface(color = panelColor, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Color(0xFF22304A)),
+                modifier = Modifier.weight(1f).height(94.dp)) {
+                val bassPercent = (fx.subBassBoostDb / 12f * 100f).coerceIn(0f, 100f)
+                Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(if (isArabic) "تعزيز الجهير" else "Bass Boost", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("${bassPercent.toInt()}%", fontSize = 10.sp, color = accentColor, fontWeight = FontWeight.Bold)
+                    }
+                    Slider(
+                        value = bassPercent,
+                        onValueChange = { v -> DesktopEqualizerState.updateFx(selectedTarget) { it.copy(subBassBoostDb = v * 0.12f) } },
+                        valueRange = 0f..100f,
+                        modifier = Modifier.fillMaxWidth().height(24.dp)
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("0%", fontSize = 8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("50%", fontSize = 8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("100%", fontSize = 8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            Surface(color = panelColor, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Color(0xFF22304A)),
+                modifier = Modifier.weight(1f).height(94.dp)) {
+                Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(if (isArabic) "وضوح الترددات العالية" else "Treble Clarity", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("${fx.trebleClarityPercent.toInt()}%", fontSize = 10.sp, color = accentColor, fontWeight = FontWeight.Bold)
+                    }
+                    Slider(
+                        value = fx.trebleClarityPercent,
+                        onValueChange = { v -> DesktopEqualizerState.updateFx(selectedTarget) { it.copy(trebleClarityPercent = v) } },
+                        valueRange = 0f..100f,
+                        modifier = Modifier.fillMaxWidth().height(24.dp)
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("0%", fontSize = 8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("50%", fontSize = 8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("100%", fontSize = 8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -1035,6 +1098,77 @@ fun ProEqualizerAndDspPage(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun VerticalEqFader(
+    value: Float,
+    accentColor: Color,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+    Canvas(
+        modifier
+            .fillMaxWidth()
+            .pointerInput(Unit) {
+                fun gainAt(y: Float): Float {
+                    val pad = 10f
+                    val usable = (size.height - pad * 2f).coerceAtLeast(1f)
+                    val fraction = ((size.height - pad - y) / usable).coerceIn(0f, 1f)
+                    return (fraction * 30f - 15f).coerceIn(-15f, 15f)
+                }
+                detectTapGestures { latestOnValueChange(gainAt(it.y)) }
+            }
+            .pointerInput(Unit) {
+                fun gainAt(y: Float): Float {
+                    val pad = 10f
+                    val usable = (size.height - pad * 2f).coerceAtLeast(1f)
+                    val fraction = ((size.height - pad - y) / usable).coerceIn(0f, 1f)
+                    return (fraction * 30f - 15f).coerceIn(-15f, 15f)
+                }
+                detectDragGestures(
+                    onDragStart = { latestOnValueChange(gainAt(it.y)) }
+                ) { change, _ ->
+                    latestOnValueChange(gainAt(change.position.y))
+                    change.consume()
+                }
+            }
+    ) {
+        val centerX = size.width / 2f
+        val pad = 10.dp.toPx()
+        val top = pad
+        val bottom = (size.height - pad).coerceAtLeast(top + 1f)
+        val centerY = (top + bottom) / 2f
+        val travel = (centerY - top).coerceAtLeast(1f)
+        val knobY = (centerY - value.coerceIn(-15f, 15f) / 15f * travel).coerceIn(top, bottom)
+
+        drawRoundRect(
+            color = Color(0xFF050A16),
+            topLeft = Offset(centerX - 4.dp.toPx(), top),
+            size = Size(8.dp.toPx(), bottom - top),
+            cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+        )
+        drawLine(
+            color = Color.White.copy(alpha = 0.35f),
+            start = Offset(4.dp.toPx(), centerY),
+            end = Offset(size.width - 4.dp.toPx(), centerY),
+            strokeWidth = 1.dp.toPx()
+        )
+        drawLine(
+            color = accentColor,
+            start = Offset(centerX, centerY),
+            end = Offset(centerX, knobY),
+            strokeWidth = 5.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+        drawRoundRect(
+            color = accentColor,
+            topLeft = Offset(centerX - 11.dp.toPx(), knobY - 6.dp.toPx()),
+            size = Size(22.dp.toPx(), 12.dp.toPx()),
+            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+        )
     }
 }
 

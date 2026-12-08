@@ -102,4 +102,29 @@ class LinuxRadioTest {
         assertEquals(0, LinuxAutoUpdater.compareLinuxVersions("android-linux-v4.1.2.31", "4.1.2.31"))
         assertFalse(LinuxAutoUpdater.compareLinuxVersions("4.1.2.30", "4.1.2.31") > 0)
     }
+    @Test
+    fun onlyRadioTracksUseTheDedicatedIcyTransport() {
+        val radio = DesktopTrack(
+            id = "radio:1",
+            title = "Live station",
+            artist = "Radio",
+            pathOrUrl = "https://radio.example.test/live",
+            isRemote = true,
+            category = "Radio",
+            sourceType = "RADIO"
+        )
+        val onlineMusic = DesktopTrack(
+            id = "online:1",
+            title = "Online song",
+            artist = "Artist",
+            pathOrUrl = "https://music.example.test/song.mp3",
+            isRemote = true,
+            category = "Mixed",
+            sourceType = "ONLINE"
+        )
+
+        assertTrue(usesRadioSpecificHttpTransport(radio))
+        assertFalse(usesRadioSpecificHttpTransport(onlineMusic))
+    }
+
 }

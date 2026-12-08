@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.BufferedInputStream
+import java.io.FilterInputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
@@ -57,6 +58,10 @@ data class AudioEngineSnapshot(
     val progress: Float
         get() = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 }
+
+internal fun usesRadioSpecificHttpTransport(track: DesktopTrack): Boolean =
+    track.sourceType.equals("RADIO", ignoreCase = true) ||
+        track.category.equals("Radio", ignoreCase = true)
 
 class DesktopAudioEngine(
     private val dspTarget: DspTarget = DspTarget.MASTER
@@ -723,26 +728,47 @@ class DesktopAudioEngine(
         val isRemote = track.isRemote ||
             urlOrPath.startsWith("http://", true) ||
             urlOrPath.startsWith("https://", true)
-        val sourceStream = if (isRemote) {
-            val connection = (URI.create(urlOrPath).toURL().openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 0
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "DJ-Linux-Audio/4.1.2")
-                setRequestProperty("Icy-MetaData", "0")
-                setRequestProperty("Accept", "audio/mpeg,audio/aac,audio/ogg,audio/*,*/*")
+
+        // Keep the long-standing Java Sound URL decoder for normal online music.
+        // The explicit ICY/HTTP transport is needed only for live radio stations.
+        val sourceStream = when {
+            usesRadioSpecificHttpTransport(track) && isRemote -> {
+                val connection = (URI.create(urlOrPath).toURL().openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 0
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "DJ-Linux-Radio/4.1.2")
+                    setRequestProperty("Icy-MetaData", "0")
+                    setRequestProperty("Accept", "audio/mpeg,audio/aac,audio/ogg,audio/*,*/*")
+                }
+                val remoteInput = try {
+                    BufferedInputStream(connection.getInputStream(), 64 * 1024)
+                } catch (error: Exception) {
+                    connection.disconnect()
+                    throw error
+                }
+                val decoded = try {
+                    AudioSystem.getAudioInputStream(remoteInput)
+                } catch (error: Exception) {
+                    runCatching { remoteInput.close() }
+                    connection.disconnect()
+                    throw error
+                }
+                val closingStream = object : FilterInputStream(decoded) {
+                    override fun close() {
+                        try {
+                            super.close()
+                        } finally {
+                            connection.disconnect()
+                        }
+                    }
+                }
+                AudioInputStream(closingStream, decoded.format, decoded.frameLength)
             }
-            val remoteInput = BufferedInputStream(connection.getInputStream(), 64 * 1024)
-            try {
-                AudioSystem.getAudioInputStream(remoteInput)
-            } catch (error: Exception) {
-                runCatching { remoteInput.close() }
-                connection.disconnect()
-                throw error
-            }
-        } else {
-            AudioSystem.getAudioInputStream(File(urlOrPath))
+            isRemote -> AudioSystem.getAudioInputStream(URI.create(urlOrPath).toURL())
+            else -> AudioSystem.getAudioInputStream(File(urlOrPath))
         }
+
         val base = sourceStream.format
         val channels = base.channels.takeIf { it in 1..2 } ?: 2
         val sampleRate = base.sampleRate.takeIf { it > 0 } ?: 44_100f
