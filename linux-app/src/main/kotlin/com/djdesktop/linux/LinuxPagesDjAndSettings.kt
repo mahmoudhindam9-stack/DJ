@@ -980,7 +980,12 @@ fun SettingsAndUpdaterPage(
                         }
                         Button(
                             onClick = { updater.checkForUpdates(isManual = true) },
-                            enabled = updaterState.phase != LinuxUpdaterPhase.CHECKING && updaterState.phase != LinuxUpdaterPhase.DOWNLOADING
+                            enabled = updaterState.phase !in setOf(
+                                LinuxUpdaterPhase.CHECKING,
+                                LinuxUpdaterPhase.DOWNLOADING,
+                                LinuxUpdaterPhase.VERIFYING_CHECKSUM,
+                                LinuxUpdaterPhase.INSTALLING
+                            )
                         ) {
                             Icon(Icons.Filled.SystemUpdateAlt, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
