@@ -25,7 +25,10 @@ This standalone Gradle project under `linux-app/` is the native **Linux Desktop*
 3. **Dual-Deck Pro DJ Studio (`DesktopAudioEngine.kt` & `LinuxPagesDjAndSettings.kt`)**:
    - Independent `Deck A` & `Deck B` with simultaneous playback, variable pitch/tempo resampling (`±8%`, `±16%`, `±50%` + pitch bend), automatic BPM & Camelot harmonic key detection, and `SYNC`.
    - Interactive animated waveform canvas with beat-grid markers, 4 color-coded Hot Cues per deck, Beat Loops (`1/2` to `8` beats, In/Out, `½x`/`2x`), 3-band per-deck EQ with `KILL` switches, live stereo VU meters, and Headphone Cue (`PFL`) routing.
-   - Crossfader with selectable curves (`Equal Power`, `Linear`, `Sharp Cut`), timed smooth transitions (`2s–16s`), Smart Auto-DJ mode (keeping manual controls live at all times), 8-Pad DJ Soundboard/Sampler, and Live Master WAV Mix Recording (`~/Music/DJ-Mixes/`).
+   - Crossfader with selectable curves (`Equal Power`, `Linear`, `Sharp Cut`), timed smooth transitions (`2s–16s`), Smart Auto-DJ, 8-Pad DJ Soundboard/Sampler, and Live Master WAV Mix Recording (`~/Music/DJ-Mixes/`).
+   - **Main Player Transport:** Previous/Next track, 10-second seek backward/forward, persistent CUE marker, automatic next-track behavior, and a dedicated playback queue.
+   - **Playlists & Queue:** Create, play, queue, delete, reorder, and add tracks to saved playlists; import/export M3U8; maintain a live queue across Library and Player pages.
+   - **Playback Modes:** Sequential order, Shuffle, Repeat One, and Repeat All with automatic advancement at track end.
 
 4. **AI Smart Music & Mood System + Unified Online Music (`OnlineAndMoodEngine.kt`)**:
    - 100% free local hybrid AI mood classification, anti-repetition playlist generator, and harmonic/BPM next-track transition recommender.
