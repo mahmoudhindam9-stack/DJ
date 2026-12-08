@@ -551,6 +551,15 @@ class LinuxAutoUpdater(
             markUpdateInstalled(release, previouslyVerifiedSha)
             return
         }
+        val markerSha = _state.value.verifiedSha256
+        val installMarker = File(updatesDir, "installed-${release.cleanVersion}.marker")
+        if (markerSha.isNotBlank() &&
+            installMarker.isFile &&
+            installMarker.readText(Charsets.UTF_8).trim() == "${release.cleanVersion}|$markerSha"
+        ) {
+            markUpdateInstalled(release, markerSha)
+            return
+        }
         if (_state.value.phase == LinuxUpdaterPhase.INSTALLING) return
 
         scope.launch {
