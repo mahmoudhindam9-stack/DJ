@@ -91,7 +91,7 @@ data class LinuxUpdaterUiState(
 
 class LinuxAutoUpdater(
     private val libraryStore: DesktopLibraryStore = DesktopLibraryStore(),
-    private val currentVersion: String = CURRENT_LINUX_VERSION
+    initialCurrentVersion: String = CURRENT_LINUX_VERSION
 ) {
     companion object {
         val CURRENT_LINUX_VERSION: String by lazy {
@@ -291,6 +291,7 @@ class LinuxAutoUpdater(
         }
     }
 
+    private var currentVersion: String = initialCurrentVersion
     private val prefs = Preferences.userNodeForPackage(LinuxAutoUpdater::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var periodicJob: Job? = null
@@ -716,12 +717,14 @@ class LinuxAutoUpdater(
     }
 
     private fun markUpdateInstalled(release: LinuxReleaseInfo, sha256: String) {
+        val previousVersion = currentVersion
         recordUpdateHistoryEntry(
-            fromVersion = currentVersion,
+            fromVersion = previousVersion,
             toVersion = release.cleanVersion,
             status = "Installed",
             sha256Short = sha256.take(12)
         )
+        currentVersion = release.cleanVersion
         _state.value = _state.value.copy(
             currentVersion = release.cleanVersion,
             phase = LinuxUpdaterPhase.UP_TO_DATE,
