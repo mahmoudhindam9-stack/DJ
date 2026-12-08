@@ -7,10 +7,36 @@ plugins {
 }
 
 group = "com.djdesktop"
-version = "4.1.1"
+
+val baseLinuxVersion = "4.1.2"
+val releaseBuildNumber = providers.gradleProperty("releaseBuildNumber").orNull
+    ?.takeIf { it.matches(Regex("\\d+")) }
+    ?: "0"
+val linuxPackageVersion = "$baseLinuxVersion.$releaseBuildNumber"
+version = linuxPackageVersion
+
+val generatedLinuxVersionResources = layout.buildDirectory.dir("generated/linux-version-resources")
 
 kotlin {
     jvmToolchain(21)
+}
+
+sourceSets.named("main") {
+    resources.srcDir(generatedLinuxVersionResources)
+}
+
+tasks.register("generateLinuxVersionProperties") {
+    val outputFile = generatedLinuxVersionResources.map { it.file("linux-version.properties") }
+    outputs.file(outputFile)
+    doLast {
+        val file = outputFile.get().asFile
+        file.parentFile.mkdirs()
+        file.writeText("version=${project.version}\n", Charsets.UTF_8)
+    }
+}
+
+tasks.named("processResources") {
+    dependsOn("generateLinuxVersionProperties")
 }
 
 dependencies {
@@ -18,6 +44,7 @@ dependencies {
     implementation(compose.material3)
     implementation(compose.materialIconsExtended)
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
+    implementation("org.json:json:20260814")
     implementation("com.googlecode.soundlibs:mp3spi:1.9.5.4")
     implementation("com.googlecode.soundlibs:vorbisspi:1.0.3.3")
     implementation("org.jflac:jflac-codec:1.5.2")
