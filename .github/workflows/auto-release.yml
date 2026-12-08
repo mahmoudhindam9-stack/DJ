@@ -5,12 +5,13 @@ on:
     branches:
       - main
       - master
-    paths-ignore:
-      - 'README.md'
-      - 'web/**'
-      - 'linux-app/**'
-      - '.github/workflows/linux-desktop-build.yml'
-      - '.github/workflows/linux-android-port.yml'
+    paths:
+      - 'app/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradle/**'
+      - 'gradlew'
       - '.github/workflows/auto-release.yml'
 
 jobs:

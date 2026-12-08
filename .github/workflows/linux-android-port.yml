@@ -150,25 +150,65 @@ jobs:
           fi
           echo "Android-derived DJ Linux app passed package and startup checks."
 
-      - name: Upload Linux Debian package
+      - name: Generate SHA-256 checksums and Linux release manifest
+        id: linux_meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEB="$(find linux-app/build/compose/binaries -type f -name '*.deb' -print -quit)"
+          test -n "$DEB"
+          DEB_DIR="$(dirname "$DEB")"
+          DEB_NAME="$(basename "$DEB")"
+          BASE_VER="$(grep -oP 'version\s*=\s*"\K[^"]+' linux-app/build.gradle.kts | head -n 1)"
+          REL_VER="${BASE_VER}.${{ github.run_number }}"
+          REL_TAG="android-linux-v${REL_VER}"
+          SHA256="$(sha256sum "$DEB" | awk '{print $1}')"
+          (cd "$DEB_DIR" && sha256sum "$DEB_NAME" > SHA256SUMS.txt)
+          cat > "$DEB_DIR/linux-release-manifest.json" <<EOF
+          {
+            "platform": "linux",
+            "architecture": "amd64",
+            "version": "${REL_VER}",
+            "tag": "${REL_TAG}",
+            "asset": "${DEB_NAME}",
+            "sha256": "${SHA256}"
+          }
+          EOF
+          echo "rel_ver=$REL_VER" >> "$GITHUB_OUTPUT"
+          echo "rel_tag=$REL_TAG" >> "$GITHUB_OUTPUT"
+          echo "deb_name=$DEB_NAME" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Linux Debian package and checksums
         uses: actions/upload-artifact@v4
         with:
           name: DJ-Android-Linux-x86_64
-          path: linux-app/build/compose/binaries/**/*.deb
+          path: |
+            linux-app/build/compose/binaries/**/*.deb
+            linux-app/build/compose/binaries/**/SHA256SUMS.txt
+            linux-app/build/compose/binaries/**/linux-release-manifest.json
           if-no-files-found: error
           retention-days: 14
 
       - name: Publish Linux port release
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: android-linux-v4.0.0.${{ github.run_number }}
-          name: DJ Android-derived Linux v4.0.0.${{ github.run_number }}
+          tag_name: ${{ steps.linux_meta.outputs.rel_tag }}
+          name: DJ Studio Linux Pro v${{ steps.linux_meta.outputs.rel_ver }}
           body: |
-            Linux-native desktop port built from the Android DJ application's feature direction.
-            This is a separate Linux implementation; the Android application remains unchanged.
-            Debian x86_64 package for FydeOS Linux (Crostini) and Debian-based desktops.
-          files: linux-app/build/compose/binaries/**/*.deb
+            ### DJ Desktop Studio – Independent Linux Release (v${{ steps.linux_meta.outputs.rel_ver }})
+            - Real-time 10-band Graphical Equalizer & 8 DSP effects (Reverb, Flanger, Echo/Delay, Chorus, Phaser, Distortion, Resonant LPF/HPF, Sub-Bass & Stereo Width).
+            - Dual-Deck Pro DJ Studio with animated waveforms, BPM/Camelot key detection, Beat Sync, Hot Cues, Loops, 8-Pad Sampler, Live WAV Mix Recording, and Smart Auto-DJ.
+            - Unified Continuous Online Music Hub & 100% Free Local AI Mood System.
+            - Native Linux Auto-Updater with SHA-256 verification.
+
+            **Package:** `${{ steps.linux_meta.outputs.deb_name }}` (`amd64`)
+            **SHA256:** `${{ steps.linux_meta.outputs.sha256 }}`
+          files: |
+            linux-app/build/compose/binaries/**/*.deb
+            linux-app/build/compose/binaries/**/SHA256SUMS.txt
+            linux-app/build/compose/binaries/**/linux-release-manifest.json
           overwrite_files: true
           make_latest: false
         env:

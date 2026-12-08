@@ -19,6 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -26,522 +28,1082 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
-import androidx.compose.ui.window.WindowState
+import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
-import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
-import kotlin.math.roundToInt
 
-private val DjBlue = Color(0xFF448AFF)
-private val DjPink = Color(0xFFFF4081)
-private val DjBackground = Color(0xFF090A0C)
-private val DjPanel = Color(0xFF14161C)
-private val DjPanelRaised = Color(0xFF1E2129)
-private val DjGreen = Color(0xFF00E676)
+private val DjDarkBg = Color(0xFF0B0E13)
+private val DjDarkPanel = Color(0xFF141923)
+private val DjDarkPanelRaised = Color(0xFF1C2330)
+private val DjLightBg = Color(0xFFF3F6FB)
+private val DjLightPanel = Color(0xFFFFFFFF)
+private val DjLightPanelRaised = Color(0xFFE9EFF8)
 
-private enum class AppPage(val key: String, val english: String, val arabic: String) {
-    LIBRARY("library", "Music Library", "مكتبة الموسيقى"),
-    PLAYER("player", "Now Playing", "المشغل"),
-    DJ("dj", "DJ Studio", "استوديو DJ"),
-    EQUALIZER("equalizer", "Equalizer", "الإيكولايزر"),
-    ONLINE("online", "Online Music", "الموسيقى أونلاين"),
-    RADIO("radio", "Radio", "الراديو"),
-    QURAN("quran", "Holy Quran", "القرآن الكريم"),
-    MIC("mic", "Mic / Karaoke", "المايك والكروكي"),
-    SETTINGS("settings", "Settings", "الإعدادات")
+private val DjGreen = Color(0xFF19C37D)
+private val DjAmber = Color(0xFFFFB020)
+
+private fun resolveAccentColor(name: String): Color = when (name) {
+    "Emerald Green" -> Color(0xFF19C37D)
+    "Sunset Amber" -> Color(0xFFFF9800)
+    "Royal Purple" -> Color(0xFF9C5CFF)
+    "Crimson Club" -> Color(0xFFFF3D68)
+    else -> Color(0xFF3E8BFF) // Electric Blue
+}
+
+private enum class LinuxPage(val labelEn: String, val labelAr: String, val icon: ImageVector) {
+    LIBRARY("Library", "المكتبة", Icons.Filled.LibraryMusic),
+    PLAYER("Player", "المشغل", Icons.Filled.PlayCircleFilled),
+    DJ_STUDIO("DJ Studio", "استوديو DJ", Icons.Filled.Album),
+    EQUALIZER("Equalizer & FX", "الإكولايزر والمؤثرات", Icons.Filled.GraphicEq),
+    ONLINE("Online Music", "موسيقى أونلاين", Icons.Filled.Public),
+    AI_MOODS("AI Moods", "الأمزجة الذكية", Icons.Filled.AutoAwesome),
+    RADIO("Radio", "الراديو", Icons.Filled.Radio),
+    QURAN("Holy Quran", "القرآن الكريم", Icons.Filled.MenuBook),
+    MIC("Mic / Karaoke", "المايك والكروكي", Icons.Filled.Mic),
+    SETTINGS("Settings & Updates", "الإعدادات والتحديث", Icons.Filled.Settings)
 }
 
 fun main() = application {
     println("DJ_LINUX_STARTED")
-    val windowState: WindowState = rememberWindowState(width = 1440.dp, height = 900.dp)
-    Window(
-        onCloseRequest = ::exitApplication,
-        title = "DJ – Music Player & DJ Studio",
-        state = windowState
-    ) {
-        DJLinuxApp()
-    }
-}
+    val libraryStore = remember { DesktopLibraryStore() }
+    var prefsState by remember { mutableStateOf(libraryStore.loadAppPreferences()) }
+    val windowState = rememberWindowState(
+        width = if (prefsState.compactMode) 960.dp else 1380.dp,
+        height = if (prefsState.compactMode) 640.dp else 880.dp,
+        placement = if (prefsState.fullScreenMode) WindowPlacement.Fullscreen else WindowPlacement.Floating
+    )
 
-@Composable
-private fun DJLinuxApp() {
-    val player = remember { DesktopAudioEngine() }
-    val playerState by player.snapshot.collectAsState()
-    val deckA = remember { DesktopAudioEngine() }
-    val deckB = remember { DesktopAudioEngine() }
-    val deckAState by deckA.snapshot.collectAsState()
-    val deckBState by deckB.snapshot.collectAsState()
+    val mainEngine = remember { DesktopAudioEngine(DspTarget.MASTER) }
+    val deckAEngine = remember { DesktopAudioEngine(DspTarget.DECK_A) }
+    val deckBEngine = remember { DesktopAudioEngine(DspTarget.DECK_B) }
+    val onlineEngine = remember { LinuxUnifiedOnlineMusicEngine() }
+    val aiAssistant = remember { LinuxAiMoodAssistant() }
+    val autoUpdater = remember { LinuxAutoUpdater(libraryStore) }
 
-    var page by remember { mutableStateOf(AppPage.LIBRARY) }
-    var tracks by remember { mutableStateOf(DesktopLibraryStore.loadLibrary()) }
-    var query by remember { mutableStateOf("") }
-    var currentVolume by remember { mutableFloatStateOf(0.85f) }
-    var crossfader by remember { mutableFloatStateOf(0.5f) }
-    var isArabic by remember { mutableStateOf(true) }
-    var favourites by remember { mutableStateOf(DesktopLibraryStore.loadFavourites()) }
-    var streamUrl by remember { mutableStateOf("") }
-    var streamTitle by remember { mutableStateOf("") }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-    var deckATrack by remember { mutableStateOf<DesktopTrack?>(null) }
-    var deckBTrack by remember { mutableStateOf<DesktopTrack?>(null) }
+    var crossfader by remember { mutableStateOf(0.5f) }
 
     DisposableEffect(Unit) {
-        player.setVolume(currentVolume)
-        deckA.setVolume(currentVolume * (1f - crossfader))
-        deckB.setVolume(currentVolume * crossfader)
+        autoUpdater.startLifecycleAutomaticChecks()
         onDispose {
-            player.close()
-            deckA.close()
-            deckB.close()
+            mainEngine.close()
+            deckAEngine.close()
+            deckBEngine.close()
         }
     }
 
-    fun persistLibrary(next: List<DesktopTrack>) {
-        tracks = next.distinctBy { it.location }
-        DesktopLibraryStore.saveLibrary(tracks)
-    }
-
-    fun addFiles() {
-        val chooser = JFileChooser().apply {
-            dialogTitle = if (isArabic) "إضافة ملفات صوتية" else "Add music files"
-            isMultiSelectionEnabled = true
-            fileSelectionMode = JFileChooser.FILES_ONLY
-            fileFilter = FileNameExtensionFilter(
-                "Audio files (MP3, WAV, OGG, FLAC, AIFF)",
-                "mp3", "wav", "ogg", "oga", "flac", "aiff", "aif", "au"
+    Window(
+        onCloseRequest = ::exitApplication,
+        title = "DJ Desktop Studio • Linux Pro v${LinuxAutoUpdater.CURRENT_LINUX_VERSION}",
+        state = windowState,
+        onPreviewKeyEvent = { event ->
+            if (event.type == KeyEventType.KeyDown) {
+                when (event.key) {
+                    Key.F11 -> {
+                        val nextFull = windowState.placement != WindowPlacement.Fullscreen
+                        windowState.placement = if (nextFull) WindowPlacement.Fullscreen else WindowPlacement.Floating
+                        prefsState = prefsState.copy(fullScreenMode = nextFull)
+                        libraryStore.saveAppPreferences(prefsState)
+                        true
+                    }
+                    Key.DirectionLeft -> {
+                        if (event.isAltPressed) {
+                            crossfader = (crossfader - 0.08f).coerceIn(0f, 1f)
+                            true
+                        } else false
+                    }
+                    Key.DirectionRight -> {
+                        if (event.isAltPressed) {
+                            crossfader = (crossfader + 0.08f).coerceIn(0f, 1f)
+                            true
+                        } else false
+                    }
+                    else -> false
+                }
+            } else false
+        }
+    ) {
+        val accentColor = resolveAccentColor(prefsState.accentColorName)
+        val colorScheme = if (prefsState.isDarkTheme) {
+            darkColorScheme(
+                primary = accentColor,
+                secondary = DjGreen,
+                tertiary = DjAmber,
+                background = DjDarkBg,
+                surface = DjDarkPanel,
+                surfaceVariant = DjDarkPanelRaised,
+                onBackground = Color(0xFFF3F6FB),
+                onSurface = Color(0xFFF3F6FB),
+                onSurfaceVariant = Color(0xFFA0ACBE)
+            )
+        } else {
+            lightColorScheme(
+                primary = accentColor,
+                secondary = DjGreen,
+                tertiary = DjAmber,
+                background = DjLightBg,
+                surface = DjLightPanel,
+                surfaceVariant = DjLightPanelRaised,
+                onBackground = Color(0xFF111622),
+                onSurface = Color(0xFF111622),
+                onSurfaceVariant = Color(0xFF536075)
             )
         }
-        if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-            val selected = chooser.selectedFiles.toList().ifEmpty { listOfNotNull(chooser.selectedFile) }
-            val found = DesktopLibrary.scanFiles(selected)
-            persistLibrary(tracks + found)
-            statusMessage = if (isArabic) "تمت إضافة ${found.size} ملف صوتي" else "Added ${found.size} audio file(s)"
-        }
-    }
 
-    fun addFolder() {
-        val chooser = JFileChooser().apply {
-            dialogTitle = if (isArabic) "اختيار مجلد الموسيقى" else "Choose music folder"
-            fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-        }
-        if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-            val found = DesktopLibrary.scanFolder(chooser.selectedFile)
-            persistLibrary(tracks + found)
-            statusMessage = if (isArabic) "تم فحص المجلد وإضافة ${found.size} مقطع" else "Scanned folder and added ${found.size} track(s)"
-        }
-    }
-
-    fun toggleFavourite(track: DesktopTrack) {
-        favourites = if (track.location in favourites) favourites - track.location else favourites + track.location
-        DesktopLibraryStore.saveFavourites(favourites)
-    }
-
-    val isPlaying = playerState.isPlaying
-    val currentTrack = playerState.track
-
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = DjBlue,
-            secondary = DjPink,
-            tertiary = DjGreen,
-            background = DjBackground,
-            surface = DjPanel,
-            surfaceVariant = DjPanelRaised,
-            onPrimary = Color.White,
-            onSecondary = Color.White,
-            onBackground = Color(0xFFE8EAED),
-            onSurface = Color(0xFFE8EAED),
-            onSurfaceVariant = Color(0xFF9AA4B2),
-            outline = Color(0xFF343B47)
-        )
-    ) {
-        CompositionLocalProvider(LocalLayoutDirection provides if (isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr) {
-            Row(
-                Modifier.fillMaxSize().background(
-                    Brush.linearGradient(
-                        listOf(Color(0xFF0C111B), DjBackground, Color(0xFF120D17))
-                    )
-                )
+        MaterialTheme(colorScheme = colorScheme) {
+            CompositionLocalProvider(
+                LocalLayoutDirection provides if (prefsState.isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
             ) {
-                Sidebar(
-                    page = page,
-                    isArabic = isArabic,
-                    onNavigate = { page = it }
-                )
-
-                Column(Modifier.weight(1f).fillMaxHeight()) {
-                    TopBar(
-                        page = page,
-                        isArabic = isArabic,
-                        onToggleLanguage = { isArabic = !isArabic },
-                        playing = isPlaying,
-                        currentTitle = currentTrack?.title
-                    )
-
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
-                        when (page) {
-                            AppPage.LIBRARY -> LibraryPage(
-                                tracks = tracks,
-                                query = query,
-                                favourites = favourites,
-                                currentTrackId = currentTrack?.id,
-                                isArabic = isArabic,
-                                onQuery = { query = it },
-                                onAddFiles = ::addFiles,
-                                onAddFolder = ::addFolder,
-                                onPlay = { player.play(it) },
-                                onFavourite = ::toggleFavourite
-                            )
-                            AppPage.PLAYER -> NowPlayingPage(
-                                snapshot = playerState,
-                                isArabic = isArabic,
-                                volume = currentVolume,
-                                onVolume = {
-                                    currentVolume = it
-                                    player.setVolume(it)
-                                },
-                                onPlayPause = { player.togglePause() },
-                                onStop = { player.stop() },
-                                onSeek = { player.seekTo(it) },
-                                onBrowse = ::addFiles
-                            )
-                            AppPage.DJ -> DJPage(
-                                deckAState = deckAState,
-                                deckBState = deckBState,
-                                deckATrack = deckATrack,
-                                deckBTrack = deckBTrack,
-                                crossfader = crossfader,
-                                isArabic = isArabic,
-                                onSelectA = {
-                                    chooseAudioFile()?.let { file ->
-                                        DesktopLibrary.fromFile(file)?.let { deckATrack = it }
-                                    }
-                                },
-                                onSelectB = {
-                                    chooseAudioFile()?.let { file ->
-                                        DesktopLibrary.fromFile(file)?.let { deckBTrack = it }
-                                    }
-                                },
-                                onPlayA = { deckATrack?.let(deckA::play) },
-                                onPlayB = { deckBTrack?.let(deckB::play) },
-                                onPauseA = { deckA.togglePause() },
-                                onPauseB = { deckB.togglePause() },
-                                onStopA = { deckA.stop() },
-                                onStopB = { deckB.stop() },
-                                onCrossfader = {
-                                    crossfader = it
-                                    deckA.setVolume(currentVolume * (1f - it))
-                                    deckB.setVolume(currentVolume * it)
-                                }
-                            )
-                            AppPage.EQUALIZER -> EqualizerPage(isArabic = isArabic)
-                            AppPage.ONLINE -> StreamPage(
-                                title = if (isArabic) "الموسيقى أونلاين" else "Online Music",
-                                description = if (isArabic) "شغّل رابط بث صوتي مباشر من الإنترنت" else "Play a direct internet audio stream URL",
-                                url = streamUrl,
-                                streamTitle = streamTitle,
-                                isArabic = isArabic,
-                                onUrl = { streamUrl = it },
-                                onTitle = { streamTitle = it },
-                                onPlay = {
-                                    val parsed = streamUrl.trim()
-                                    if (parsed.startsWith("https://") || parsed.startsWith("http://")) {
-                                        player.play(DesktopLibrary.remote(parsed, streamTitle.ifBlank { "Online stream" }))
-                                        page = AppPage.PLAYER
-                                    } else statusMessage = if (isArabic) "أدخل رابط HTTP أو HTTPS صحيحاً" else "Enter a valid HTTP or HTTPS URL"
-                                },
-                                onStop = { player.stop() }
-                            )
-                            AppPage.RADIO -> StreamPage(
-                                title = if (isArabic) "الراديو المباشر" else "Live Radio",
-                                description = if (isArabic) "أدخل رابط بث MP3 أو OGG لمحطتك المفضلة" else "Enter an MP3 or OGG stream URL for your station",
-                                url = streamUrl,
-                                streamTitle = streamTitle,
-                                isArabic = isArabic,
-                                onUrl = { streamUrl = it },
-                                onTitle = { streamTitle = it },
-                                onPlay = {
-                                    val parsed = streamUrl.trim()
-                                    if (parsed.startsWith("https://") || parsed.startsWith("http://")) {
-                                        player.play(DesktopLibrary.remote(parsed, streamTitle.ifBlank { "Live Radio" }))
-                                        page = AppPage.PLAYER
-                                    } else statusMessage = if (isArabic) "أدخل رابط HTTP أو HTTPS صحيحاً" else "Enter a valid HTTP or HTTPS URL"
-                                },
-                                onStop = { player.stop() }
-                            )
-                            AppPage.QURAN -> QuranPage(
-                                isArabic = isArabic,
-                                url = streamUrl,
-                                title = streamTitle,
-                                onUrl = { streamUrl = it },
-                                onTitle = { streamTitle = it },
-                                onPlay = {
-                                    val parsed = streamUrl.trim()
-                                    if (parsed.startsWith("https://") || parsed.startsWith("http://")) {
-                                        player.play(DesktopLibrary.remote(parsed, streamTitle.ifBlank { if (isArabic) "تلاوة قرآنية" else "Quran recitation" }))
-                                        page = AppPage.PLAYER
-                                    } else statusMessage = if (isArabic) "أدخل رابط ملف تلاوة مباشر" else "Enter a direct recitation audio URL"
-                                }
-                            )
-                            AppPage.MIC -> MicPage(isArabic = isArabic)
-                            AppPage.SETTINGS -> SettingsPage(
-                                isArabic = isArabic,
-                                onToggleLanguage = { isArabic = !isArabic },
-                                onClearLibrary = {
-                                    player.stop()
-                                    persistLibrary(emptyList())
-                                    statusMessage = if (isArabic) "تم مسح مسارات المكتبة المحفوظة" else "Saved library paths cleared"
-                                }
-                            )
-                        }
+                DjDesktopRootApp(
+                    mainEngine = mainEngine,
+                    deckAEngine = deckAEngine,
+                    deckBEngine = deckBEngine,
+                    onlineEngine = onlineEngine,
+                    aiAssistant = aiAssistant,
+                    autoUpdater = autoUpdater,
+                    libraryStore = libraryStore,
+                    prefsState = prefsState,
+                    crossfader = crossfader,
+                    onCrossfaderChange = { crossfader = it.coerceIn(0f, 1f) },
+                    onUpdatePrefs = { transform ->
+                        prefsState = transform(prefsState)
+                        libraryStore.saveAppPreferences(prefsState)
+                        windowState.placement = if (prefsState.fullScreenMode) WindowPlacement.Fullscreen else WindowPlacement.Floating
                     }
-
-                    PlayerDock(
-                        snapshot = playerState,
-                        volume = currentVolume,
-                        isArabic = isArabic,
-                        onPlayPause = { player.togglePause() },
-                        onStop = { player.stop() },
-                        onVolume = {
-                            currentVolume = it
-                            player.setVolume(it)
-                        },
-                        onOpenPlayer = { page = AppPage.PLAYER }
-                    )
-                }
-            }
-
-            statusMessage?.let { message ->
-                LaunchedEffect(message) {
-                    kotlinx.coroutines.delay(2600)
-                    if (statusMessage == message) statusMessage = null
-                }
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.padding(18.dp)
-                ) {
-                    Text(message, modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp), fontWeight = FontWeight.SemiBold)
-                }
+                )
             }
         }
     }
-}
-
-private fun chooseAudioFile(): File? {
-    val chooser = JFileChooser().apply {
-        dialogTitle = "Choose an audio track"
-        fileSelectionMode = JFileChooser.FILES_ONLY
-        fileFilter = FileNameExtensionFilter("Audio files", "mp3", "wav", "ogg", "oga", "flac", "aiff", "aif")
-    }
-    return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
 }
 
 @Composable
-private fun Sidebar(page: AppPage, isArabic: Boolean, onNavigate: (AppPage) -> Unit) {
-    Surface(
-        color = Color(0xFF10141C).copy(alpha = 0.97f),
-        modifier = Modifier.width(238.dp).fillMaxHeight(),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f))
+private fun DjDesktopRootApp(
+    mainEngine: DesktopAudioEngine,
+    deckAEngine: DesktopAudioEngine,
+    deckBEngine: DesktopAudioEngine,
+    onlineEngine: LinuxUnifiedOnlineMusicEngine,
+    aiAssistant: LinuxAiMoodAssistant,
+    autoUpdater: LinuxAutoUpdater,
+    libraryStore: DesktopLibraryStore,
+    prefsState: AppPreferencesState,
+    crossfader: Float,
+    onCrossfaderChange: (Float) -> Unit,
+    onUpdatePrefs: ((AppPreferencesState) -> AppPreferencesState) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val mainSnapshot by mainEngine.state.collectAsState()
+    val deckASnapshot by deckAEngine.state.collectAsState()
+    val deckBSnapshot by deckBEngine.state.collectAsState()
+    val updaterState by autoUpdater.state.collectAsState()
+
+    val isArabic = prefsState.isArabic
+    val accentColor = resolveAccentColor(prefsState.accentColorName)
+    val bgColor = if (prefsState.isDarkTheme) DjDarkBg else DjLightBg
+    val panelColor = if (prefsState.isDarkTheme) DjDarkPanel else DjLightPanel
+    val panelRaisedColor = if (prefsState.isDarkTheme) DjDarkPanelRaised else DjLightPanelRaised
+
+    var selectedPage by remember { mutableStateOf(LinuxPage.LIBRARY) }
+    var tracks by remember {
+        mutableStateOf(
+            libraryStore.loadTracks().ifEmpty {
+                DesktopLibrary.scanDirectory(File(System.getProperty("user.home"), "Music"))
+            }
+        )
+    }
+    var favorites by remember { mutableStateOf(libraryStore.loadFavorites()) }
+    var onlineFavorites by remember { mutableStateOf(libraryStore.loadOnlineFavorites()) }
+    var playlists by remember { mutableStateOf(libraryStore.loadPlaylists()) }
+    var customMoods by remember { mutableStateOf(libraryStore.loadCustomMoods()) }
+    var recentlyPlayed by remember { mutableStateOf(libraryStore.loadRecentlyPlayed()) }
+    var query by remember { mutableStateOf("") }
+    var favoritesOnly by remember { mutableStateOf(false) }
+    var masterVolume by remember { mutableStateOf(0.85f) }
+    var availableMixers by remember { mutableStateOf(DesktopAudioEngine.listOutputMixers()) }
+    var isTransitioning by remember { mutableStateOf(false) }
+
+    // Apply selected output devices & latency
+    LaunchedEffect(prefsState.masterOutputDevice, prefsState.cueOutputDevice, prefsState.audioBufferMs) {
+        mainEngine.setOutputDevices(prefsState.masterOutputDevice, prefsState.cueOutputDevice, prefsState.audioBufferMs)
+        deckAEngine.setOutputDevices(prefsState.masterOutputDevice, prefsState.cueOutputDevice, prefsState.audioBufferMs)
+        deckBEngine.setOutputDevices(prefsState.masterOutputDevice, prefsState.cueOutputDevice, prefsState.audioBufferMs)
+    }
+
+    // Apply crossfader curve gains to Deck A and Deck B
+    LaunchedEffect(crossfader, prefsState.crossfaderCurve) {
+        val (gainA, gainB) = evaluateCrossfaderGains(crossfader, prefsState.crossfaderCurve)
+        deckAEngine.setCrossfaderMultiplier(gainA)
+        deckBEngine.setCrossfaderMultiplier(gainB)
+    }
+
+    // Persist tracks & favorites
+    LaunchedEffect(tracks) { libraryStore.saveTracks(tracks) }
+    LaunchedEffect(favorites) { libraryStore.saveFavorites(favorites) }
+
+    fun loadTrackToDeck(isDeckA: Boolean, track: DesktopTrack, autoPlay: Boolean = false) {
+        val cues = libraryStore.loadHotCues(track.id)
+        if (isDeckA) {
+            deckAEngine.loadTrack(track, cues, autoPlay)
+        } else {
+            deckBEngine.loadTrack(track, cues, autoPlay)
+        }
+        libraryStore.recordRecentlyPlayed(track)
+        recentlyPlayed = libraryStore.loadRecentlyPlayed()
+    }
+
+    // Smooth Timed Auto-Transition helper
+    fun triggerSmoothCrossfade() {
+        if (isTransitioning) return
+        scope.launch {
+            isTransitioning = true
+            val startX = crossfader
+            val targetX = if (startX <= 0.5f) 1.0f else 0.0f
+            val durationMs = (prefsState.autoTransitionSeconds.coerceIn(2, 16) * 1000L)
+            val steps = 40
+            val stepDelay = (durationMs / steps).coerceAtLeast(25L)
+
+            // Ensure target deck starts playing if loaded
+            if (targetX > 0.5f && deckBSnapshot.track != null && !deckBSnapshot.isPlaying) {
+                deckBEngine.syncToTargetDeck(deckASnapshot)
+                deckBEngine.togglePlayPause()
+            } else if (targetX < 0.5f && deckASnapshot.track != null && !deckASnapshot.isPlaying) {
+                deckAEngine.syncToTargetDeck(deckBSnapshot)
+                deckAEngine.togglePlayPause()
+            }
+
+            for (i in 1..steps) {
+                val frac = i.toFloat() / steps.toFloat()
+                onCrossfaderChange(startX + (targetX - startX) * frac)
+                delay(stepDelay)
+            }
+            isTransitioning = false
+        }
+    }
+
+    // Smart Auto-DJ background supervisor (manual controls remain active at all times)
+    LaunchedEffect(
+        prefsState.autoDjEnabled,
+        deckASnapshot.positionMs,
+        deckBSnapshot.positionMs,
+        deckASnapshot.isPlaying,
+        deckBSnapshot.isPlaying
     ) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 13.dp, vertical = 18.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 6.dp)) {
+        if (!prefsState.autoDjEnabled || isTransitioning) return@LaunchedEffect
+        val thresholdMs = (prefsState.autoTransitionSeconds.coerceIn(2, 16) + 2) * 1000L
+
+        if (deckASnapshot.isPlaying && deckASnapshot.durationMs > 15_000L) {
+            val remainingA = deckASnapshot.durationMs - deckASnapshot.positionMs
+            if (remainingA in 500L..thresholdMs && crossfader < 0.7f) {
+                if (deckBSnapshot.track == null && tracks.isNotEmpty()) {
+                    val rec = aiAssistant.recommendNextDjTrack(deckASnapshot.track, tracks)
+                    if (rec != null) {
+                        loadTrackToDeck(isDeckA = false, track = rec.nextTrack, autoPlay = true)
+                        deckBEngine.setPitchFactor(rec.targetPitchFactor)
+                    }
+                }
+                triggerSmoothCrossfade()
+            }
+        } else if (deckBSnapshot.isPlaying && deckBSnapshot.durationMs > 15_000L) {
+            val remainingB = deckBSnapshot.durationMs - deckBSnapshot.positionMs
+            if (remainingB in 500L..thresholdMs && crossfader > 0.3f) {
+                if (deckASnapshot.track == null && tracks.isNotEmpty()) {
+                    val rec = aiAssistant.recommendNextDjTrack(deckBSnapshot.track, tracks)
+                    if (rec != null) {
+                        loadTrackToDeck(isDeckA = true, track = rec.nextTrack, autoPlay = true)
+                        deckAEngine.setPitchFactor(rec.targetPitchFactor)
+                    }
+                }
+                triggerSmoothCrossfade()
+            }
+        }
+    }
+
+    val filteredTracks = remember(tracks, query, favoritesOnly, favorites) {
+        tracks.filter { track ->
+            val favMatch = !favoritesOnly || track.pathOrUrl in favorites
+            val queryMatch = query.isBlank() ||
+                track.title.contains(query, ignoreCase = true) ||
+                track.artist.contains(query, ignoreCase = true) ||
+                track.category.contains(query, ignoreCase = true) ||
+                track.mood.contains(query, ignoreCase = true)
+            favMatch && queryMatch
+        }
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = bgColor) {
+        Column(Modifier.fillMaxSize()) {
+            // Customizable Top Desktop Toolbar
+            CustomizableTopToolbar(
+                prefsState = prefsState,
+                updaterState = updaterState,
+                query = query,
+                onQueryChange = { query = it },
+                accentColor = accentColor,
+                panelColor = panelColor,
+                onOpenSettingsUpdater = { selectedPage = LinuxPage.SETTINGS },
+                onUpdatePrefs = onUpdatePrefs
+            )
+
+            // Update Available Notification Banner (if a new Linux release was detected)
+            if (updaterState.phase == LinuxUpdaterPhase.UPDATE_AVAILABLE ||
+                updaterState.phase == LinuxUpdaterPhase.READY_TO_INSTALL
+            ) {
+                Surface(
+                    color = accentColor.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Filled.SystemUpdateAlt, null, tint = accentColor)
+                            Text(
+                                if (isArabic) updaterState.statusMessageAr else updaterState.statusMessageEn,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    if (updaterState.phase == LinuxUpdaterPhase.READY_TO_INSTALL) {
+                                        autoUpdater.installVerifiedUpdate()
+                                    } else {
+                                        autoUpdater.downloadAvailableUpdate()
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    if (updaterState.phase == LinuxUpdaterPhase.READY_TO_INSTALL) {
+                                        if (isArabic) "تثبيت التحديث الآن" else "Install Verified Update"
+                                    } else {
+                                        if (isArabic) "تنزيل التحديث" else "Download Update"
+                                    },
+                                    fontSize = 11.sp
+                                )
+                            }
+                            TextButton(onClick = { selectedPage = LinuxPage.SETTINGS }) {
+                                Text(if (isArabic) "التفاصيل" else "Release Notes", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                // Left Navigation Rail / Sidebar (hidden in compact/mini mode if collapsed)
+                if (!prefsState.compactMode) {
+                    AppNavigationSidebar(
+                        selectedPage = selectedPage,
+                        trackCount = tracks.size,
+                        favoriteCount = favorites.size,
+                        isArabic = isArabic,
+                        accentColor = accentColor,
+                        panelColor = panelColor,
+                        panelRaisedColor = panelRaisedColor,
+                        onSelectPage = { selectedPage = it },
+                        onOpenFiles = {
+                            val chosen = chooseAudioFiles()
+                            if (chosen.isNotEmpty()) {
+                                tracks = (tracks + DesktopLibrary.fromFiles(chosen)).distinctBy { it.pathOrUrl }
+                            }
+                        },
+                        onScanFolder = {
+                            val folder = chooseDirectory()
+                            if (folder != null) {
+                                tracks = (tracks + DesktopLibrary.scanDirectory(folder)).distinctBy { it.pathOrUrl }
+                            }
+                        }
+                    )
+                } else {
+                    // Compact Mini Navigation Strip
+                    CompactIconRail(
+                        selectedPage = selectedPage,
+                        accentColor = accentColor,
+                        panelColor = panelColor,
+                        onSelectPage = { selectedPage = it }
+                    )
+                }
+
+                // Active Page Content
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    when (selectedPage) {
+                        LinuxPage.LIBRARY -> ProLibraryPage(
+                            tracks = filteredTracks,
+                            allTracks = tracks,
+                            favorites = favorites,
+                            playlists = playlists,
+                            recentlyPlayed = recentlyPlayed,
+                            activeTrack = mainSnapshot.track,
+                            query = query,
+                            favoritesOnly = favoritesOnly,
+                            visibleColumns = prefsState.visibleLibraryColumns,
+                            isArabic = isArabic,
+                            accentColor = accentColor,
+                            panelColor = panelColor,
+                            panelRaisedColor = panelRaisedColor,
+                            onQueryChange = { query = it },
+                            onToggleFavoritesOnly = { favoritesOnly = !favoritesOnly },
+                            onToggleFavorite = { track ->
+                                favorites = if (track.pathOrUrl in favorites) favorites - track.pathOrUrl else favorites + track.pathOrUrl
+                            },
+                            onOpenFiles = {
+                                val chosen = chooseAudioFiles()
+                                if (chosen.isNotEmpty()) {
+                                    tracks = (tracks + DesktopLibrary.fromFiles(chosen)).distinctBy { it.pathOrUrl }
+                                }
+                            },
+                            onScanFolder = {
+                                val folder = chooseDirectory()
+                                if (folder != null) {
+                                    tracks = (tracks + DesktopLibrary.scanDirectory(folder)).distinctBy { it.pathOrUrl }
+                                }
+                            },
+                            onExportPlaylistM3u = {
+                                val chooser = JFileChooser().apply {
+                                    dialogTitle = "Export Library / Playlist (.m3u8)"
+                                    selectedFile = File("DJ-Library-Playlist.m3u8")
+                                }
+                                if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
+                                    DesktopLibrary.exportM3u8(filteredTracks, chooser.selectedFile)
+                                }
+                            },
+                            onImportPlaylistM3u = {
+                                val chooser = JFileChooser().apply {
+                                    dialogTitle = "Import Playlist (.m3u / .m3u8)"
+                                }
+                                if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION && chooser.selectedFile != null) {
+                                    val imported = DesktopLibrary.importM3u8(chooser.selectedFile)
+                                    tracks = (tracks + imported).distinctBy { it.id }
+                                }
+                            },
+                            onRemoveDuplicates = {
+                                val deduped = tracks.distinctBy { it.normalizedSignature }
+                                tracks = deduped
+                            },
+                            onPlayMain = { track ->
+                                mainEngine.play(track)
+                                libraryStore.recordRecentlyPlayed(track)
+                                recentlyPlayed = libraryStore.loadRecentlyPlayed()
+                            },
+                            onLoadDeckA = { track ->
+                                loadTrackToDeck(true, track, autoPlay = false)
+                                selectedPage = LinuxPage.DJ_STUDIO
+                            },
+                            onLoadDeckB = { track ->
+                                loadTrackToDeck(false, track, autoPlay = false)
+                                selectedPage = LinuxPage.DJ_STUDIO
+                            }
+                        )
+
+                        LinuxPage.PLAYER -> ProPlayerPage(
+                            snapshot = mainSnapshot,
+                            masterVolume = masterVolume,
+                            isArabic = isArabic,
+                            accentColor = accentColor,
+                            panelColor = panelColor,
+                            onPlayPause = mainEngine::togglePlayPause,
+                            onStop = mainEngine::stop,
+                            onSeekFraction = mainEngine::seekToFraction,
+                            onVolumeChange = {
+                                masterVolume = it
+                                mainEngine.setVolume(it)
+                            },
+                            onSendToDeckA = {
+                                mainSnapshot.track?.let {
+                                    loadTrackToDeck(true, it, autoPlay = false)
+                                    selectedPage = LinuxPage.DJ_STUDIO
+                                }
+                            },
+                            onSendToDeckB = {
+                                mainSnapshot.track?.let {
+                                    loadTrackToDeck(false, it, autoPlay = false)
+                                    selectedPage = LinuxPage.DJ_STUDIO
+                                }
+                            }
+                        )
+
+                        LinuxPage.DJ_STUDIO -> ProDjStudioPage(
+                            deckAEngine = deckAEngine,
+                            deckBEngine = deckBEngine,
+                            deckASnapshot = deckASnapshot,
+                            deckBSnapshot = deckBSnapshot,
+                            tracks = tracks,
+                            libraryStore = libraryStore,
+                            crossfader = crossfader,
+                            crossfaderCurve = prefsState.crossfaderCurve,
+                            autoDjEnabled = prefsState.autoDjEnabled,
+                            transitionSeconds = prefsState.autoTransitionSeconds,
+                            isArabic = isArabic,
+                            accentColor = accentColor,
+                            panelColor = panelColor,
+                            panelRaisedColor = panelRaisedColor,
+                            onCrossfaderChange = onCrossfaderChange,
+                            onCurveChange = { curve -> onUpdatePrefs { it.copy(crossfaderCurve = curve) } },
+                            onAutoDjToggle = { en -> onUpdatePrefs { it.copy(autoDjEnabled = en) } },
+                            onTransitionSecondsChange = { sec -> onUpdatePrefs { it.copy(autoTransitionSeconds = sec) } },
+                            onTriggerAutoTransition = ::triggerSmoothCrossfade,
+                            onLoadTrackToDeck = { isA, track -> loadTrackToDeck(isA, track, autoPlay = false) }
+                        )
+
+                        LinuxPage.EQUALIZER -> ProEqualizerAndDspPage(
+                            isArabic = isArabic,
+                            accentColor = accentColor,
+                            panelColor = panelColor,
+                            panelRaisedColor = panelRaisedColor
+                        )
+
+                        LinuxPage.ONLINE -> UnifiedOnlineMusicPage(
+                            onlineEngine = onlineEngine,
+                            aiAssistant = aiAssistant,
+                            localLibrary = tracks,
+                            onlineFavorites = onlineFavorites,
+                            customMoods = customMoods,
+                            isArabic = isArabic,
+                            accentColor = accentColor,
+                            panelColor = panelColor,
+                            panelRaisedColor = panelRaisedColor,
+                            onPlayTrack = { track ->
+                                mainEngine.play(track)
+                                libraryStore.recordRecentlyPlayed(track)
+                                recentlyPlayed = libraryStore.loadRecentlyPlayed()
+                            },
+                            onLoadDeckA = { track ->
+                                loadTrackToDeck(true, track, autoPlay = false)
+                                selectedPage = LinuxPage.DJ_STUDIO
+                            },
+                            onLoadDeckB = { track ->
+                                loadTrackToDeck(false, track, autoPlay = false)
+                                selectedPage = LinuxPage.DJ_STUDIO
+                            },
+                            onToggleOnlineFavorite = { track ->
+                                val exists = onlineFavorites.any { it.id == track.id }
+                                onlineFavorites = if (exists) onlineFavorites.filterNot { it.id == track.id } else onlineFavorites + track
+                                libraryStore.saveOnlineFavorites(onlineFavorites)
+                            },
+                            onSaveMixAsPlaylist = { name, mixTracks ->
+                                val newPl = DesktopPlaylist(
+                                    id = "pl_${System.currentTimeMillis()}",
+                                    name = name,
+                                    trackPaths = mixTracks.map { it.effectiveStreamUrl }
+                                )
+                                playlists = playlists + newPl
+                                libraryStore.savePlaylists(playlists)
+                            },
+                            onAddDownloadedTrackToLibrary = { localTrack ->
+                                tracks = (tracks + localTrack).distinctBy { it.pathOrUrl }
+                            }
+                        )
+
+                        LinuxPage.AI_MOODS -> AiMoodsStudioPage(
+                            aiAssistant = aiAssistant,
+                            allTracks = tracks,
+                            customMoods = customMoods,
+                            currentDeckATrack = deckASnapshot.track ?: mainSnapshot.track,
+                            isArabic = isArabic,
+                            accentColor = accentColor,
+                            panelColor = panelColor,
+                            panelRaisedColor = panelRaisedColor,
+                            onAddCustomMood = { cm ->
+                                customMoods = customMoods + cm
+                                libraryStore.saveCustomMoods(customMoods)
+                            },
+                            onDeleteCustomMood = { id ->
+                                customMoods = customMoods.filterNot { it.id == id }
+                                libraryStore.saveCustomMoods(customMoods)
+                            },
+                            onPlayMoodList = { list ->
+                                list.firstOrNull()?.let { first ->
+                                    mainEngine.play(first)
+                                    loadTrackToDeck(true, first, autoPlay = false)
+                                }
+                                list.getOrNull(1)?.let { second ->
+                                    loadTrackToDeck(false, second, autoPlay = false)
+                                }
+                            },
+                            onSendRecommendedToDeckB = { track, pitch ->
+                                loadTrackToDeck(false, track, autoPlay = false)
+                                deckBEngine.setPitchFactor(pitch)
+                                selectedPage = LinuxPage.DJ_STUDIO
+                            }
+                        )
+
+                        LinuxPage.RADIO -> EnhancedRadioPage(
+                            isArabic = isArabic,
+                            accentColor = accentColor,
+                            panelColor = panelColor,
+                            panelRaisedColor = panelRaisedColor,
+                            onPlayTrack = { mainEngine.play(it) },
+                            onStop = mainEngine::stop
+                        )
+
+                        LinuxPage.QURAN -> EnhancedQuranPage(
+                            isArabic = isArabic,
+                            accentColor = accentColor,
+                            panelColor = panelColor,
+                            panelRaisedColor = panelRaisedColor,
+                            onPlayTrack = { mainEngine.play(it) },
+                            onSendToDeckA = {
+                                loadTrackToDeck(true, it, autoPlay = false)
+                                selectedPage = LinuxPage.DJ_STUDIO
+                            }
+                        )
+
+                        LinuxPage.MIC -> ProMicPage(isArabic = isArabic, accentColor = accentColor, panelColor = panelColor, panelRaisedColor = panelRaisedColor)
+
+                        LinuxPage.SETTINGS -> SettingsAndUpdaterPage(
+                            updater = autoUpdater,
+                            prefsState = prefsState,
+                            availableMixers = availableMixers,
+                            tracks = tracks,
+                            libraryStore = libraryStore,
+                            accentColor = accentColor,
+                            panelColor = panelColor,
+                            panelRaisedColor = panelRaisedColor,
+                            onUpdatePreferences = onUpdatePrefs,
+                            onClearLibrary = {
+                                tracks = emptyList()
+                                favorites = emptySet()
+                                libraryStore.clear()
+                            },
+                            onBackupRestored = { restored -> tracks = restored }
+                        )
+                    }
+                }
+            }
+
+            // Bottom Persistent Player & Quick Deck Status Dock
+            BottomPlayerDock(
+                mainSnapshot = mainSnapshot,
+                deckASnapshot = deckASnapshot,
+                deckBSnapshot = deckBSnapshot,
+                volume = masterVolume,
+                isArabic = isArabic,
+                accentColor = accentColor,
+                onPlayPause = mainEngine::togglePlayPause,
+                onStop = mainEngine::stop,
+                onVolume = {
+                    masterVolume = it
+                    mainEngine.setVolume(it)
+                },
+                onOpenPlayer = { selectedPage = LinuxPage.PLAYER },
+                onOpenDjStudio = { selectedPage = LinuxPage.DJ_STUDIO }
+            )
+        }
+    }
+}
+
+@Composable
+private fun CustomizableTopToolbar(
+    prefsState: AppPreferencesState,
+    updaterState: LinuxUpdaterUiState,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    accentColor: Color,
+    panelColor: Color,
+    onOpenSettingsUpdater: () -> Unit,
+    onUpdatePrefs: ((AppPreferencesState) -> AppPreferencesState) -> Unit
+) {
+    val isArabic = prefsState.isArabic
+    Surface(
+        color = panelColor,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+        modifier = Modifier.fillMaxWidth().height(54.dp)
+    ) {
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(Icons.Filled.Album, null, tint = accentColor, modifier = Modifier.size(22.dp))
+            Text(
+                "DJ Studio Linux v${LinuxAutoUpdater.CURRENT_LINUX_VERSION}",
+                fontWeight = FontWeight.Black,
+                fontSize = 14.sp
+            )
+
+            Spacer(Modifier.weight(1f))
+
+            if (prefsState.pinnedSearchInToolbar) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    modifier = Modifier.width(240.dp).height(42.dp),
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    placeholder = { Text(if (isArabic) "بحث سريع..." else "Quick search...", fontSize = 11.sp) }
+                )
+            }
+
+            if (prefsState.pinnedDeviceInToolbar) {
+                Surface(color = accentColor.copy(alpha = 0.14f), shape = RoundedCornerShape(8.dp)) {
+                    Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Speaker, null, tint = accentColor, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            prefsState.masterOutputDevice.ifBlank { "Default Audio" },
+                            fontSize = 10.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            if (prefsState.pinnedUpdaterInToolbar) {
+                AssistChip(
+                    onClick = onOpenSettingsUpdater,
+                    leadingIcon = { Icon(Icons.Filled.SystemUpdateAlt, null, modifier = Modifier.size(14.dp)) },
+                    label = {
+                        Text(
+                            when (updaterState.phase) {
+                                LinuxUpdaterPhase.UPDATE_AVAILABLE -> "Update v${updaterState.availableRelease?.cleanVersion}!"
+                                LinuxUpdaterPhase.READY_TO_INSTALL -> "Install Ready!"
+                                LinuxUpdaterPhase.CHECKING -> "Checking..."
+                                else -> "v${updaterState.currentVersion}"
+                            },
+                            fontSize = 10.sp
+                        )
+                    }
+                )
+            }
+
+            if (prefsState.pinnedThemeInToolbar) {
+                IconButton(onClick = { onUpdatePrefs { it.copy(isDarkTheme = !it.isDarkTheme) } }) {
+                    Icon(
+                        if (prefsState.isDarkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                        contentDescription = "Toggle Theme"
+                    )
+                }
+            }
+
+            if (prefsState.pinnedLanguageInToolbar) {
+                OutlinedButton(
+                    onClick = { onUpdatePrefs { it.copy(isArabic = !it.isArabic) } },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Text(if (isArabic) "EN" else "عربي", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            // Compact Mode & Full-Screen Toggles
+            IconButton(onClick = { onUpdatePrefs { it.copy(compactMode = !it.compactMode) } }) {
+                Icon(Icons.Filled.ViewCompact, contentDescription = "Compact Mode")
+            }
+            IconButton(onClick = { onUpdatePrefs { it.copy(fullScreenMode = !it.fullScreenMode) } }) {
+                Icon(
+                    if (prefsState.fullScreenMode) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                    contentDescription = "Fullscreen (F11)"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppNavigationSidebar(
+    selectedPage: LinuxPage,
+    trackCount: Int,
+    favoriteCount: Int,
+    isArabic: Boolean,
+    accentColor: Color,
+    panelColor: Color,
+    panelRaisedColor: Color,
+    onSelectPage: (LinuxPage) -> Unit,
+    onOpenFiles: () -> Unit,
+    onScanFolder: () -> Unit
+) {
+    Surface(
+        color = panelColor,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f)),
+        modifier = Modifier.width(236.dp).fillMaxHeight()
+    ) {
+        Column(Modifier.fillMaxSize().padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(42.dp).clip(RoundedCornerShape(14.dp))
-                        .background(Brush.linearGradient(listOf(DjBlue, DjPink))),
+                    modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp))
+                        .background(Brush.linearGradient(listOf(accentColor, DjGreen))),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Filled.Headphones, null, tint = Color.White, modifier = Modifier.size(26.dp))
+                    Icon(Icons.Filled.Album, contentDescription = null, tint = Color.Black)
                 }
                 Spacer(Modifier.width(10.dp))
                 Column {
-                    Text("DJ STUDIO", fontWeight = FontWeight.Black, letterSpacing = 1.4.sp)
-                    Text(if (isArabic) "إصدار Linux" else "LINUX EDITION", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, letterSpacing = 1.sp)
+                    Text("DJ Studio Pro", fontWeight = FontWeight.Black, fontSize = 16.sp)
+                    Text(
+                        if (isArabic) "نسخة Linux الاحترافية" else "Linux Pro Edition",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp
+                    )
                 }
             }
-            Spacer(Modifier.height(25.dp))
-            Text(if (isArabic) "مساحة العمل" else "WORKSPACE", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, modifier = Modifier.padding(start = 10.dp, bottom = 8.dp))
-            AppPage.entries.forEach { item ->
-                val selected = page == item
-                val icon = when (item) {
-                    AppPage.LIBRARY -> Icons.Filled.LibraryMusic
-                    AppPage.PLAYER -> Icons.Filled.PlayCircle
-                    AppPage.DJ -> Icons.Filled.Headphones
-                    AppPage.EQUALIZER -> Icons.Filled.Equalizer
-                    AppPage.ONLINE -> Icons.Filled.Cloud
-                    AppPage.RADIO -> Icons.Filled.Radio
-                    AppPage.QURAN -> Icons.Filled.MenuBook
-                    AppPage.MIC -> Icons.Filled.Mic
-                    AppPage.SETTINGS -> Icons.Filled.Settings
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (selected) DjBlue.copy(alpha = 0.18f) else Color.Transparent)
-                        .clickable { onNavigate(item) }
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically
+
+            Spacer(Modifier.height(14.dp))
+
+            LinuxPage.entries.forEach { page ->
+                val active = page == selectedPage
+                Surface(
+                    color = if (active) accentColor.copy(alpha = 0.18f) else Color.Transparent,
+                    shape = RoundedCornerShape(11.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).clickable { onSelectPage(page) }
                 ) {
-                    Icon(icon, null, tint = if (selected) DjBlue else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text(if (isArabic) item.arabic else item.english, color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, fontSize = 13.sp)
-                    if (selected) {
-                        Spacer(Modifier.weight(1f))
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(DjBlue))
+                    Row(Modifier.padding(horizontal = 11.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            page.icon,
+                            contentDescription = null,
+                            tint = if (active) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            if (isArabic) page.labelAr else page.labelEn,
+                            color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 12.sp
+                        )
                     }
                 }
             }
+
             Spacer(Modifier.weight(1f))
-            Surface(color = DjPanelRaised, shape = RoundedCornerShape(14.dp)) {
-                Column(Modifier.padding(12.dp)) {
-                    Text(if (isArabic) "نسخة سطح المكتب" else "DESKTOP PORT", color = DjGreen, fontSize = 10.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
-                    Spacer(Modifier.height(4.dp))
-                    Text(if (isArabic) "مبنية من مشروع Android الأصلي" else "Built from the original Android project", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("v4.0.0 • Linux x64", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-    }
-}
 
-@Composable
-private fun TopBar(
-    page: AppPage,
-    isArabic: Boolean,
-    onToggleLanguage: () -> Unit,
-    playing: Boolean,
-    currentTitle: String?
-) {
-    Row(
-        Modifier.fillMaxWidth().height(68.dp).padding(horizontal = 24.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(if (isArabic) page.arabic else page.english, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-            Text(
-                currentTitle?.let { if (isArabic) "يعمل الآن: $it" else "Now playing: $it" }
-                    ?: if (isArabic) "مشغل ومكسر موسيقى احترافي" else "Professional music player and DJ mixer",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Surface(color = DjPanel, shape = CircleShape, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f))) {
-            Row(Modifier.padding(horizontal = 11.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(7.dp).clip(CircleShape).background(if (playing) DjGreen else Color(0xFF667080)))
-                Spacer(Modifier.width(7.dp))
-                Text(if (playing) if (isArabic) "قيد التشغيل" else "PLAYING" else if (isArabic) "جاهز" else "READY", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Spacer(Modifier.width(10.dp))
-        IconButton(onClick = onToggleLanguage) {
-            Icon(Icons.Filled.Language, if (isArabic) "English" else "العربية", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
-private fun LibraryPage(
-    tracks: List<DesktopTrack>,
-    query: String,
-    favourites: Set<String>,
-    currentTrackId: String?,
-    isArabic: Boolean,
-    onQuery: (String) -> Unit,
-    onAddFiles: () -> Unit,
-    onAddFolder: () -> Unit,
-    onPlay: (DesktopTrack) -> Unit,
-    onFavourite: (DesktopTrack) -> Unit
-) {
-    val filtered = remember(tracks, query, favourites) {
-        val base = if (query.isBlank()) tracks else tracks.filter {
-            it.title.contains(query, true) || it.artist.contains(query, true) || it.location.contains(query, true)
-        }
-        base.sortedByDescending { it.location in favourites }
-    }
-
-    Column(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(if (isArabic) "مكتبتك الموسيقية" else "Your music library", fontSize = 22.sp, fontWeight = FontWeight.Black)
-                Text(if (isArabic) "${tracks.size} مقطع محفوظ على هذا الجهاز" else "${tracks.size} tracks saved on this device", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-            }
-            OutlinedButton(onClick = onAddFolder) {
-                Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.width(7.dp))
-                Text(if (isArabic) "إضافة مجلد" else "Add folder")
-            }
-            Spacer(Modifier.width(9.dp))
-            Button(onClick = onAddFiles) {
-                Icon(Icons.Filled.Add, null, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.width(7.dp))
-                Text(if (isArabic) "إضافة ملفات" else "Add files")
-            }
-        }
-        Spacer(Modifier.height(18.dp))
-        OutlinedTextField(
-            value = query,
-            onValueChange = onQuery,
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            leadingIcon = { Icon(Icons.Filled.Search, null) },
-            placeholder = { Text(if (isArabic) "ابحث بالاسم أو الفنان أو مسار الملف" else "Search title, artist or file path") },
-            shape = RoundedCornerShape(14.dp)
-        )
-        Spacer(Modifier.height(13.dp))
-        Surface(color = DjPanel.copy(alpha = 0.85f), shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1f).fillMaxWidth()) {
-            Column {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(if (isArabic) "المقطع" else "TRACK", Modifier.weight(1f), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                    Text(if (isArabic) "الفنان" else "ARTIST", Modifier.width(180.dp), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                    Text(if (isArabic) "المدة" else "DURATION", Modifier.width(70.dp), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                    Spacer(Modifier.width(68.dp))
-                }
-                HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
-                if (filtered.isEmpty()) {
-                    Column(Modifier.fillMaxSize().padding(25.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Icon(Icons.Filled.LibraryMusic, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(44.dp))
-                        Spacer(Modifier.height(12.dp))
-                        Text(if (isArabic) "المكتبة فارغة" else "Your library is empty", fontWeight = FontWeight.Bold)
-                        Text(if (isArabic) "أضف ملفاتك أو مجلد الموسيقى للبدء" else "Add audio files or a music folder to get started", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            Surface(color = panelRaisedColor, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        if (isArabic) "$trackCount مقطع • $favoriteCount مفضلة"
+                        else "$trackCount tracks • $favoriteCount favorites",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(onClick = onOpenFiles, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(vertical = 4.dp)) {
+                        Icon(Icons.Filled.AudioFile, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isArabic) "إضافة ملفات" else "Add Files", fontSize = 11.sp)
                     }
-                } else {
-                    LazyColumn {
-                        items(filtered, key = { it.id }) { track ->
-                            val isCurrent = track.id == currentTrackId
+                    OutlinedButton(onClick = onScanFolder, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(vertical = 4.dp)) {
+                        Icon(Icons.Filled.CreateNewFolder, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isArabic) "فحص مجلد" else "Scan Folder", fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactIconRail(
+    selectedPage: LinuxPage,
+    accentColor: Color,
+    panelColor: Color,
+    onSelectPage: (LinuxPage) -> Unit
+) {
+    Surface(
+        color = panelColor,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f)),
+        modifier = Modifier.width(60.dp).fillMaxHeight()
+    ) {
+        Column(
+            Modifier.fillMaxSize().padding(vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            LinuxPage.entries.forEach { page ->
+                val active = page == selectedPage
+                IconButton(onClick = { onSelectPage(page) }) {
+                    Icon(
+                        page.icon,
+                        contentDescription = page.labelEn,
+                        tint = if (active) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProLibraryPage(
+    tracks: List<DesktopTrack>,
+    allTracks: List<DesktopTrack>,
+    favorites: Set<String>,
+    playlists: List<DesktopPlaylist>,
+    recentlyPlayed: List<DesktopTrack>,
+    activeTrack: DesktopTrack?,
+    query: String,
+    favoritesOnly: Boolean,
+    visibleColumns: Set<String>,
+    isArabic: Boolean,
+    accentColor: Color,
+    panelColor: Color,
+    panelRaisedColor: Color,
+    onQueryChange: (String) -> Unit,
+    onToggleFavoritesOnly: () -> Unit,
+    onToggleFavorite: (DesktopTrack) -> Unit,
+    onOpenFiles: () -> Unit,
+    onScanFolder: () -> Unit,
+    onExportPlaylistM3u: () -> Unit,
+    onImportPlaylistM3u: () -> Unit,
+    onRemoveDuplicates: () -> Unit,
+    onPlayMain: (DesktopTrack) -> Unit,
+    onLoadDeckA: (DesktopTrack) -> Unit,
+    onLoadDeckB: (DesktopTrack) -> Unit
+) {
+    var selectedCategoryTab by remember { mutableStateOf("All") }
+    var showRecentOnly by remember { mutableStateOf(false) }
+
+    val displayed = remember(tracks, recentlyPlayed, selectedCategoryTab, showRecentOnly) {
+        val base = if (showRecentOnly) recentlyPlayed else tracks
+        if (selectedCategoryTab == "All") base
+        else base.filter { it.category.equals(selectedCategoryTab, ignoreCase = true) }
+    }
+
+    Column(Modifier.fillMaxSize().padding(20.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    if (isArabic) "مكتبة الموسيقى الاحترافية وتنظيم المجموعات" else "Pro Music Library, Auto-Organizer & Playlists",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Text(
+                    if (isArabic) "تحليل تلقائي لـ BPM، المفتاح الموسيقي Camelot، المزاج، والتصنيف مع دعم استيراد وتصدير M3U8"
+                    else "Automatic BPM, Camelot harmonic key, mood & category organization with M3U8 playlist import/export and duplicate cleanup",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = favoritesOnly,
+                    onClick = onToggleFavoritesOnly,
+                    label = { Text(if (isArabic) "المفضلة" else "Favorites", fontSize = 11.sp) }
+                )
+                FilterChip(
+                    selected = showRecentOnly,
+                    onClick = { showRecentOnly = !showRecentOnly },
+                    label = { Text(if (isArabic) "شُغّل مؤخراً (${recentlyPlayed.size})" else "History (${recentlyPlayed.size})", fontSize = 11.sp) }
+                )
+                OutlinedButton(onClick = onImportPlaylistM3u) {
+                    Text(if (isArabic) "استيراد M3U8" else "Import M3U8", fontSize = 11.sp)
+                }
+                OutlinedButton(onClick = onExportPlaylistM3u, enabled = displayed.isNotEmpty()) {
+                    Text(if (isArabic) "تصدير M3U8" else "Export M3U8", fontSize = 11.sp)
+                }
+                OutlinedButton(onClick = onRemoveDuplicates, enabled = allTracks.size > 1) {
+                    Text(if (isArabic) "إزالة التكرار" else "Deduplicate", fontSize = 11.sp)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Auto-Organized Category Filter Row
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("All", "Arabic", "English", "Classic & Oldies", "Sudanese Arabic", "Sudanese English", "Afro / Afrobeat", "Mixed Arabic & English").forEach { cat ->
+                FilterChip(
+                    selected = selectedCategoryTab == cat,
+                    onClick = { selectedCategoryTab = cat },
+                    label = { Text(cat, fontSize = 11.sp) }
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        if (displayed.isEmpty()) {
+            Surface(color = panelColor, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxSize()) {
+                Column(
+                    Modifier.fillMaxSize().padding(32.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(Icons.Filled.QueueMusic, null, tint = accentColor, modifier = Modifier.size(48.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        if (isArabic) "أضف ملفات صوتية أو افحص مجلد الموسيقى أو افتح صفحة الموسيقى الأونلاين الموحدة"
+                        else "Add audio files, scan your Music folder, or open the Unified Online Music page",
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = onOpenFiles) { Text(if (isArabic) "اختيار ملفات صوتية" else "Choose Audio Files") }
+                        OutlinedButton(onClick = onScanFolder) { Text(if (isArabic) "فحص مجلد" else "Scan Folder") }
+                    }
+                }
+            }
+        } else {
+            Surface(color = panelColor, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxSize()) {
+                LazyColumn(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(displayed, key = { it.id }) { track ->
+                        val active = activeTrack?.id == track.id
+                        val isFav = track.pathOrUrl in favorites
+                        Surface(
+                            color = if (active) accentColor.copy(alpha = 0.16f) else panelRaisedColor,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Row(
-                                Modifier.fillMaxWidth()
-                                    .background(if (isCurrent) DjBlue.copy(alpha = 0.10f) else Color.Transparent)
-                                    .clickable { onPlay(track) }
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(if (isCurrent) DjBlue.copy(alpha = 0.24f) else DjPanelRaised), contentAlignment = Alignment.Center) {
-                                    Icon(if (isCurrent) Icons.Filled.VolumeUp else Icons.Filled.MusicNote, null, tint = if (isCurrent) DjBlue else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                                IconButton(onClick = { onToggleFavorite(track) }) {
+                                    Icon(
+                                        if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                        contentDescription = "Favorite",
+                                        tint = if (isFav) Color(0xFFFF4D6D) else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                                Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(track.title, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium, color = if (isCurrent) DjBlue else MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
-                                    Text(track.fileName, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(track.title, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val metaParts = buildList {
+                                        if ("Artist" in visibleColumns) add(track.artist)
+                                        if ("Category" in visibleColumns) add(track.category)
+                                        if ("Mood" in visibleColumns) add(track.mood)
+                                        if ("BPM" in visibleColumns) add("${track.bpm.toInt()} BPM")
+                                        if ("Key" in visibleColumns) add("Key ${track.musicalKey}")
+                                    }
+                                    Text(
+                                        metaParts.joinToString(" • "),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                Text(track.artist, Modifier.width(180.dp), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(formatTime(track.durationMs), Modifier.width(70.dp), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                IconButton(onClick = { onFavourite(track) }, modifier = Modifier.size(32.dp)) {
-                                    Icon(if (track.location in favourites) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, null, tint = if (track.location in favourites) DjPink else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                                Button(
+                                    onClick = { onPlayMain(track) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (isArabic) "تشغيل" else "Play", fontSize = 11.sp)
                                 }
-                                IconButton(onClick = { onPlay(track) }, modifier = Modifier.size(32.dp)) {
-                                    Icon(Icons.Filled.PlayArrow, if (isArabic) "تشغيل" else "Play", tint = DjGreen)
-                                }
+                                Spacer(Modifier.width(6.dp))
+                                OutlinedButton(
+                                    onClick = { onLoadDeckA(track) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("Deck A", fontSize = 11.sp) }
+                                Spacer(Modifier.width(4.dp))
+                                OutlinedButton(
+                                    onClick = { onLoadDeckB(track) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("Deck B", fontSize = 11.sp) }
                             }
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.035f))
                         }
                     }
                 }
@@ -551,510 +1113,258 @@ private fun LibraryPage(
 }
 
 @Composable
-private fun NowPlayingPage(
+private fun ProPlayerPage(
     snapshot: AudioEngineSnapshot,
+    masterVolume: Float,
     isArabic: Boolean,
-    volume: Float,
-    onVolume: (Float) -> Unit,
+    accentColor: Color,
+    panelColor: Color,
     onPlayPause: () -> Unit,
     onStop: () -> Unit,
-    onSeek: (Long) -> Unit,
-    onBrowse: () -> Unit
+    onSeekFraction: (Float) -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onSendToDeckA: () -> Unit,
+    onSendToDeckB: () -> Unit
 ) {
-    var seekPreview by remember(snapshot.track?.id) { mutableFloatStateOf(snapshot.positionMs.toFloat()) }
-    var isSeeking by remember { mutableStateOf(false) }
-    LaunchedEffect(snapshot.positionMs, snapshot.track?.id) {
-        if (!isSeeking) seekPreview = snapshot.positionMs.toFloat()
-    }
-    Column(Modifier.fillMaxSize().padding(24.dp)) {
-        Text(if (isArabic) "المشغل الرئيسي" else "Main Player", fontSize = 22.sp, fontWeight = FontWeight.Black)
-        Spacer(Modifier.height(16.dp))
-        Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-            Surface(color = DjPanel, shape = RoundedCornerShape(22.dp), modifier = Modifier.weight(1.25f).fillMaxHeight()) {
-                Column(Modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    Box(Modifier.size(170.dp).clip(RoundedCornerShape(28.dp)).background(Brush.linearGradient(listOf(DjBlue.copy(alpha = 0.5f), DjPink.copy(alpha = 0.24f), DjPanelRaised))), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.Headphones, null, tint = Color.White, modifier = Modifier.size(88.dp))
-                    }
-                    Spacer(Modifier.height(26.dp))
-                    Text(snapshot.track?.title ?: if (isArabic) "لا يوجد مقطع محدد" else "No track selected", fontSize = 21.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(snapshot.track?.artist ?: if (isArabic) "اختر أغنية من المكتبة" else "Choose a song from your library", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                    Spacer(Modifier.height(22.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                        IconButton(onClick = onStop) { Icon(Icons.Filled.Stop, null, modifier = Modifier.size(26.dp)) }
-                        FilledIconButton(onClick = onPlayPause, modifier = Modifier.size(58.dp), enabled = snapshot.track != null) {
-                            Icon(if (snapshot.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, null, modifier = Modifier.size(32.dp))
-                        }
-                        IconButton(onClick = onBrowse) { Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(24.dp)) }
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    Text(if (isArabic) "مستوى الصوت" else "MASTER VOLUME", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    Slider(value = volume, onValueChange = onVolume, modifier = Modifier.widthIn(max = 360.dp))
-                }
-            }
-            Surface(color = DjPanel, shape = RoundedCornerShape(22.dp), modifier = Modifier.weight(0.75f).fillMaxHeight()) {
-                Column(Modifier.fillMaxSize().padding(22.dp)) {
-                    Text(if (isArabic) "معلومات التشغيل" else "PLAYBACK INFO", color = DjBlue, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, fontSize = 11.sp)
-                    Spacer(Modifier.height(18.dp))
-                    InfoLine(if (isArabic) "الحالة" else "Status", when { snapshot.isPlaying -> if (isArabic) "يعمل" else "Playing"; snapshot.isPaused -> if (isArabic) "متوقف مؤقتاً" else "Paused"; snapshot.error != null -> if (isArabic) "خطأ" else "Error"; else -> if (isArabic) "جاهز" else "Ready" })
-                    InfoLine(if (isArabic) "المدة" else "Duration", formatTime(snapshot.durationMs))
-                    InfoLine(if (isArabic) "الموقع" else "Position", formatTime(snapshot.positionMs))
-                    InfoLine(if (isArabic) "المصدر" else "Source", if (snapshot.track?.isRemote == true) "HTTP stream" else "Local audio")
-                    Spacer(Modifier.height(18.dp))
-                    snapshot.error?.let {
-                        Text(it, color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Text(if (isArabic) "ملاحظة" else "NOTE", color = DjGreen, fontWeight = FontWeight.Bold, fontSize = 10.sp)
-                    Text(if (isArabic) "يتم تشغيل الصوت عبر محرك Linux المحلي، وليس Android Media3." else "Audio is played by the native Linux engine, not Android Media3.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-                }
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        if (snapshot.durationMs > 0) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(formatTime(snapshot.positionMs), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Slider(
-                    value = seekPreview.coerceIn(0f, snapshot.durationMs.toFloat()),
-                    onValueChange = { isSeeking = true; seekPreview = it },
-                    onValueChangeFinished = { isSeeking = false; onSeek(seekPreview.toLong()) },
-                    valueRange = 0f..snapshot.durationMs.toFloat(),
-                    modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
-                )
-                Text(formatTime(snapshot.durationMs), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-@Composable
-private fun InfoLine(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-        Text(value, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-    HorizontalDivider(color = Color.White.copy(alpha = 0.04f))
-}
-
-@Composable
-private fun DJPage(
-    deckAState: AudioEngineSnapshot,
-    deckBState: AudioEngineSnapshot,
-    deckATrack: DesktopTrack?,
-    deckBTrack: DesktopTrack?,
-    crossfader: Float,
-    isArabic: Boolean,
-    onSelectA: () -> Unit,
-    onSelectB: () -> Unit,
-    onPlayA: () -> Unit,
-    onPlayB: () -> Unit,
-    onPauseA: () -> Unit,
-    onPauseB: () -> Unit,
-    onStopA: () -> Unit,
-    onStopB: () -> Unit,
-    onCrossfader: (Float) -> Unit
-) {
-    Column(Modifier.fillMaxSize().padding(24.dp)) {
-        Text(if (isArabic) "استوديو DJ" else "DJ Studio", fontSize = 22.sp, fontWeight = FontWeight.Black)
-        Text(if (isArabic) "مشغلان مستقلان مع مزج صوتي مباشر" else "Two independent decks with live crossfader", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-        Spacer(Modifier.height(18.dp))
-        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            DeckPanel("DECK A", deckATrack, deckAState, isArabic, onSelectA, onPlayA, onPauseA, onStopA, Modifier.weight(1f))
-            DeckPanel("DECK B", deckBTrack, deckBState, isArabic, onSelectB, onPlayB, onPauseB, onStopB, Modifier.weight(1f))
-        }
-        Spacer(Modifier.height(14.dp))
-        Surface(color = DjPanel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(horizontal = 24.dp, vertical = 15.dp)) {
+    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text(
+            if (isArabic) "المشغل الرئيسي الاحترافي" else "Master Audio Player & Visualizer",
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Black
+        )
+        Surface(color = panelColor, shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (isArabic) "من A إلى B" else "A / B CROSSFADER", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.weight(1f))
-                    Text("A  ${(crossfader * 100).roundToInt()}%  B", color = DjBlue, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                }
-                Slider(value = crossfader, onValueChange = onCrossfader)
-                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                    Text("A", color = DjBlue, fontWeight = FontWeight.Black)
-                    Text("CENTER", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
-                    Text("B", color = DjPink, fontWeight = FontWeight.Black)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DeckPanel(
-    name: String,
-    track: DesktopTrack?,
-    state: AudioEngineSnapshot,
-    isArabic: Boolean,
-    onSelect: () -> Unit,
-    onPlay: () -> Unit,
-    onPause: () -> Unit,
-    onStop: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(color = DjPanel, shape = RoundedCornerShape(20.dp), modifier = modifier.fillMaxHeight()) {
-        Column(Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(name, color = if (name.endsWith("A")) DjBlue else DjPink, fontWeight = FontWeight.Black, letterSpacing = 2.sp, fontSize = 15.sp)
-            Spacer(Modifier.height(18.dp))
-            Box(Modifier.size(140.dp).clip(CircleShape).background(Brush.linearGradient(listOf(if (name.endsWith("A")) DjBlue.copy(alpha = 0.35f) else DjPink.copy(alpha = 0.35f), DjPanelRaised))), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Album, null, modifier = Modifier.size(80.dp), tint = Color.White)
-            }
-            Spacer(Modifier.height(20.dp))
-            Text(track?.title ?: if (isArabic) "اختر مقطعاً" else "Select a track", fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(track?.artist ?: "—", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-            Spacer(Modifier.height(12.dp))
-            Text("${formatTime(state.positionMs)} / ${formatTime(state.durationMs)}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-            Spacer(Modifier.weight(1f))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onSelect) { Icon(Icons.Filled.FolderOpen, null); Spacer(Modifier.width(4.dp)); Text(if (isArabic) "اختيار" else "Load") }
-                FilledIconButton(onClick = onPlay, enabled = track != null) { Icon(Icons.Filled.PlayArrow, null) }
-                IconButton(onClick = onPause, enabled = track != null) { Icon(if (state.isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, null) }
-                IconButton(onClick = onStop, enabled = track != null) { Icon(Icons.Filled.Stop, null) }
-            }
-            state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 10.sp) }
-        }
-    }
-}
-
-@Composable
-private fun EqualizerPage(isArabic: Boolean) {
-    val labels = listOf("60", "170", "310", "600", "1K", "3K", "6K", "12K", "14K", "16K")
-    var enabled by remember { mutableStateOf(DesktopEqualizerState.enabled) }
-    var preamp by remember { mutableFloatStateOf(DesktopEqualizerState.preampDb) }
-    var levels by remember { mutableStateOf(DesktopEqualizerState.levelsDb) }
-    var preset by remember { mutableStateOf("Custom") }
-
-    val presets = mapOf(
-        "Flat" to List(10) { 0f },
-        "Rock" to listOf(5f, 3f, -1f, -3f, -1f, 2f, 4f, 5f, 5f, 4f),
-        "Pop" to listOf(-1f, 2f, 4f, 4f, 1f, -1f, -1f, 1f, 2f, 2f),
-        "Jazz" to listOf(3f, 2f, 1f, 2f, -1f, -1f, 0f, 2f, 3f, 4f),
-        "Bass Boost" to listOf(8f, 7f, 5f, 2f, 0f, -1f, -2f, -2f, -1f, 0f),
-        "Vocal" to listOf(-3f, -2f, 0f, 3f, 5f, 4f, 2f, 0f, -1f, -2f)
-    )
-
-    Column(Modifier.fillMaxSize().padding(24.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(if (isArabic) "الإيكولايزر الاحترافي" else "10-Band Graphic Equalizer", fontSize = 22.sp, fontWeight = FontWeight.Black)
-                Text(if (isArabic) "معالجة رقمية للصوت أثناء التشغيل" else "Real-time PCM audio processing", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (isArabic) "تشغيل" else "Enabled", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                Switch(checked = enabled, onCheckedChange = {
-                    enabled = it
-                    DesktopEqualizerState.updateEnabled(it)
-                })
-            }
-        }
-        Spacer(Modifier.height(18.dp))
-        Surface(color = DjPanel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(18.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (isArabic) "الإعدادات المسبقة" else "PRESETS", color = DjBlue, fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 1.sp)
-                    Spacer(Modifier.width(12.dp))
-                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        presets.keys.forEach { name ->
-                            FilterChip(
-                                selected = preset == name,
-                                onClick = {
-                                    preset = name
-                                    levels = presets.getValue(name)
-                                    levels.forEachIndexed { index, value -> DesktopEqualizerState.setBand(index, value) }
-                                },
-                                label = { Text(name) }
-                            )
-                        }
+                    Box(
+                        modifier = Modifier.size(84.dp).clip(RoundedCornerShape(20.dp))
+                            .background(Brush.linearGradient(listOf(accentColor, DjGreen))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.MusicNote, null, tint = Color.Black, modifier = Modifier.size(42.dp))
                     }
-                }
-                Spacer(Modifier.height(18.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (isArabic) "مستوى ما قبل التضخيم" else "PREAMP", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.weight(1f))
-                    Text("${preamp.roundToInt()} dB", color = DjGreen, fontWeight = FontWeight.Bold)
-                }
-                Slider(value = preamp, onValueChange = {
-                    preamp = it
-                    preset = "Custom"
-                    DesktopEqualizerState.setPreamp(it)
-                }, valueRange = -12f..12f)
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        Surface(color = DjPanel, shape = RoundedCornerShape(18.dp), modifier = Modifier.weight(1f).fillMaxWidth()) {
-            Row(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 16.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                labels.forEachIndexed { index, label ->
-                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("${levels[index].roundToInt()} dB", color = if (levels[index] >= 0) DjGreen else DjPink, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        Slider(
-                            value = levels[index],
-                            onValueChange = {
-                                levels = levels.toMutableList().also { list -> list[index] = it }
-                                preset = "Custom"
-                                DesktopEqualizerState.setBand(index, it)
-                            },
-                            valueRange = -12f..12f,
-                            modifier = Modifier.width(82.dp)
+                    Spacer(Modifier.width(18.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            snapshot.track?.title ?: if (isArabic) "لا يوجد مقطع محمّل" else "No track loaded",
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1
                         )
-                        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        Text("Hz", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 8.sp)
+                        Text(
+                            snapshot.track?.let { "${it.artist} • ${it.category} • ${it.mood} • ${snapshot.effectiveBpm} BPM (${snapshot.camelotKey})" }
+                                ?: if (isArabic) "اختر أغنية من المكتبة أو الأونلاين" else "Select a track from Library or Online Music",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp
+                        )
+                        Text(snapshot.status, color = accentColor, fontSize = 11.sp)
                     }
                 }
-            }
-        }
-    }
-}
 
-@Composable
-private fun StreamPage(
-    title: String,
-    description: String,
-    url: String,
-    streamTitle: String,
-    isArabic: Boolean,
-    onUrl: (String) -> Unit,
-    onTitle: (String) -> Unit,
-    onPlay: () -> Unit,
-    onStop: () -> Unit
-) {
-    Column(Modifier.fillMaxSize().padding(24.dp)) {
-        Text(title, fontSize = 22.sp, fontWeight = FontWeight.Black)
-        Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-        Spacer(Modifier.height(20.dp))
-        Surface(color = DjPanel, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(24.dp)) {
-                Text(if (isArabic) "بيانات البث" else "STREAM SOURCE", color = DjBlue, fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 1.sp)
-                Spacer(Modifier.height(14.dp))
-                OutlinedTextField(value = streamTitle, onValueChange = onTitle, modifier = Modifier.fillMaxWidth(), label = { Text(if (isArabic) "اسم المحطة أو المقطع" else "Station or track name") }, singleLine = true)
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(value = url, onValueChange = onUrl, modifier = Modifier.fillMaxWidth(), label = { Text("HTTP / HTTPS audio URL") }, placeholder = { Text("https://example.com/audio.mp3") }, singleLine = true)
-                Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = onPlay) { Icon(Icons.Filled.PlayArrow, null); Spacer(Modifier.width(6.dp)); Text(if (isArabic) "تشغيل البث" else "Play stream") }
-                    OutlinedButton(onClick = onStop) { Icon(Icons.Filled.Stop, null); Spacer(Modifier.width(6.dp)); Text(if (isArabic) "إيقاف" else "Stop") }
+                Slider(
+                    value = snapshot.progress,
+                    onValueChange = onSeekFraction,
+                    enabled = snapshot.durationMs > 0
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(formatClock(snapshot.positionMs), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(formatClock(snapshot.durationMs), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = onPlayPause, enabled = snapshot.track != null) {
+                        Icon(if (snapshot.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (snapshot.isPlaying) (if (isArabic) "إيقاف مؤقت" else "Pause") else (if (isArabic) "تشغيل" else "Play"))
+                    }
+                    OutlinedButton(onClick = onStop, enabled = snapshot.track != null) {
+                        Icon(Icons.Filled.Stop, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isArabic) "إيقاف" else "Stop")
+                    }
+                    OutlinedButton(onClick = onSendToDeckA, enabled = snapshot.track != null) { Text("→ Deck A") }
+                    OutlinedButton(onClick = onSendToDeckB, enabled = snapshot.track != null) { Text("→ Deck B") }
+                    Spacer(Modifier.weight(1f))
+                    Icon(Icons.Filled.VolumeUp, null)
+                    Slider(value = masterVolume, onValueChange = onVolumeChange, modifier = Modifier.width(160.dp))
                 }
             }
         }
-        Spacer(Modifier.height(16.dp))
-        Surface(color = DjPanelRaised, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-            Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Info, null, tint = DjGreen)
-                Spacer(Modifier.width(10.dp))
-                Text(if (isArabic) "يدعم هذا المسار روابط الصوت المباشرة التي يستطيع Java Sound فك ترميزها، مثل MP3 وOGG. قوائم خدمات الموسيقى تحتاج وصلات API منفصلة." else "This desktop stream path supports direct audio URLs that Java Sound can decode (such as MP3 and OGG). Third-party music catalogues require their own API adapters.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-            }
-        }
     }
 }
 
 @Composable
-private fun QuranPage(
+private fun ProMicPage(
     isArabic: Boolean,
-    url: String,
-    title: String,
-    onUrl: (String) -> Unit,
-    onTitle: (String) -> Unit,
-    onPlay: () -> Unit
+    accentColor: Color,
+    panelColor: Color,
+    panelRaisedColor: Color
 ) {
-    Column(Modifier.fillMaxSize().padding(24.dp)) {
-        Text(if (isArabic) "القرآن الكريم" else "Holy Quran", fontSize = 22.sp, fontWeight = FontWeight.Black)
-        Text(if (isArabic) "تشغيل تلاوات القرآن من مصدر صوتي مباشر" else "Play Quran recitations from a direct audio source", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-        Spacer(Modifier.height(18.dp))
-        Surface(color = DjPanel, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(24.dp)) {
-                Text(if (isArabic) "مصدر التلاوة" else "RECITATION SOURCE", color = DjGreen, fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 1.sp)
-                Spacer(Modifier.height(14.dp))
-                OutlinedTextField(value = title, onValueChange = onTitle, modifier = Modifier.fillMaxWidth(), label = { Text(if (isArabic) "اسم السورة أو القارئ" else "Surah or reciter") }, singleLine = true)
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(value = url, onValueChange = onUrl, modifier = Modifier.fillMaxWidth(), label = { Text(if (isArabic) "رابط ملف التلاوة MP3" else "Recitation MP3 URL") }, singleLine = true)
-                Spacer(Modifier.height(14.dp))
-                Button(onClick = onPlay) { Icon(Icons.Filled.PlayArrow, null); Spacer(Modifier.width(6.dp)); Text(if (isArabic) "تشغيل التلاوة" else "Play recitation") }
-            }
-        }
-        Spacer(Modifier.height(18.dp))
-        Surface(color = DjPanelRaised, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-            Text(if (isArabic) "هذه النسخة الأولية تتيح تشغيل رابط التلاوة مباشرة. فهرس القراء والسور والتنزيل والمزامنة مع نسخة Android لم تُنقل بعد إلى واجهة Linux." else "This first Linux port plays direct recitation URLs. The Android reciter/surah catalogue, offline downloads and cross-device sync are not yet ported to the Linux interface.", modifier = Modifier.padding(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-        }
-    }
-}
-
-@Composable
-private fun MicPage(isArabic: Boolean) {
     val engine = remember { DesktopMicEngine() }
     val status by engine.status.collectAsState()
     val mixers = remember {
-        javax.sound.sampled.AudioSystem.getMixerInfo().filter { info ->
-            runCatching { javax.sound.sampled.AudioSystem.getMixer(info).targetLineInfo.isNotEmpty() }
-                .getOrDefault(false)
-        }
+        runCatching {
+            javax.sound.sampled.AudioSystem.getMixerInfo().filter { info ->
+                runCatching { javax.sound.sampled.AudioSystem.getMixer(info).targetLineInfo.isNotEmpty() }.getOrDefault(false)
+            }
+        }.getOrDefault(emptyList())
     }
     var selectedInput by remember { mutableStateOf(mixers.firstOrNull()?.name.orEmpty()) }
-    var showDeviceMenu by remember { mutableStateOf(false) }
     var echoEnabled by remember { mutableStateOf(true) }
     var recordEnabled by remember { mutableStateOf(false) }
     val active = status.startsWith("Starting") || status.startsWith("Microphone monitoring") || status.startsWith("Recording WAV")
     DisposableEffect(engine) { onDispose { engine.close() } }
 
     Column(Modifier.fillMaxSize().padding(24.dp)) {
-        Text(if (isArabic) "المايك والكروكي" else "Microphone & Karaoke", fontSize = 22.sp, fontWeight = FontWeight.Black)
-        Text(if (isArabic) "مراقبة صوت المايك وتسجيل WAV مع صدى أساسي" else "Live microphone monitoring and WAV recording with basic echo", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-        Spacer(Modifier.height(18.dp))
-        Surface(color = DjPanel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(20.dp)) {
-                Text(if (isArabic) "جهاز الإدخال" else "INPUT DEVICE", color = DjBlue, fontWeight = FontWeight.Bold, fontSize = 10.sp)
-                Spacer(Modifier.height(10.dp))
-                Box {
-                    OutlinedButton(onClick = { showDeviceMenu = true }, enabled = mixers.isNotEmpty()) {
-                        Icon(Icons.Filled.Mic, null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(selectedInput.ifBlank { if (isArabic) "جهاز المايك الافتراضي" else "Default microphone" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    DropdownMenu(expanded = showDeviceMenu, onDismissRequest = { showDeviceMenu = false }) {
-                        mixers.forEach { mixer ->
-                            DropdownMenuItem(text = { Text(mixer.name) }, onClick = { selectedInput = mixer.name; showDeviceMenu = false })
-                        }
-                    }
-                }
-                Spacer(Modifier.height(14.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(if (isArabic) "تأثير الصدى" else "Echo effect", fontWeight = FontWeight.SemiBold)
-                        Text(if (isArabic) "صدى رقمي خفيف لمراقبة المايك" else "A light digital echo on the monitored microphone", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-                    }
+        Text(if (isArabic) "المايك والكروكي الاحترافي" else "Microphone & Karaoke Studio", fontSize = 22.sp, fontWeight = FontWeight.Black)
+        Spacer(Modifier.height(14.dp))
+        Surface(color = panelColor, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (isArabic) "تأثير الصدى المباشر (Live Mic Echo)" else "Live Microphone Echo DSP", fontWeight = FontWeight.Bold)
                     Switch(checked = echoEnabled, onCheckedChange = { echoEnabled = it }, enabled = !active)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(if (isArabic) "حفظ التسجيل" else "Save recording", fontWeight = FontWeight.SemiBold)
-                        Text(if (isArabic) "حفظ صوت المايك كملف WAV" else "Save microphone audio to a WAV file", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (isArabic) "تسجيل صوت المايك كملف WAV" else "Record Microphone to WAV File", fontWeight = FontWeight.Bold)
                     Switch(checked = recordEnabled, onCheckedChange = { recordEnabled = it }, enabled = !active)
                 }
-                Spacer(Modifier.height(18.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Button(
                         onClick = {
                             if (active) engine.stop()
                             else {
-                                val file = if (recordEnabled) chooseRecordingFile() else null
-                                if (!recordEnabled || file != null) engine.start(selectedInput.ifBlank { null }, file, echoEnabled)
+                                val file = if (recordEnabled) File(System.getProperty("user.home"), "Music/DJ-Mic-${System.currentTimeMillis()}.wav") else null
+                                engine.start(selectedInput.ifBlank { null }, file, echoEnabled)
                             }
                         },
                         enabled = mixers.isNotEmpty() || active
                     ) {
                         Icon(if (active) Icons.Filled.Stop else Icons.Filled.Mic, null)
-                        Spacer(Modifier.width(7.dp))
-                        Text(if (active) if (isArabic) "إيقاف المايك" else "Stop microphone" else if (isArabic) "بدء المراقبة" else "Start monitoring")
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (active) (if (isArabic) "إيقاف المايك" else "Stop Mic") else (if (isArabic) "بدء المايك" else "Start Mic"))
                     }
-                    Surface(color = if (active) DjGreen.copy(alpha = 0.14f) else DjPanelRaised, shape = CircleShape) {
-                        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(7.dp).clip(CircleShape).background(if (active) DjGreen else Color(0xFF667080)))
-                            Spacer(Modifier.width(7.dp))
-                            Text(status, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
+                    Text(status, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        if (mixers.isEmpty()) {
-            Surface(color = DjPanelRaised, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                Text(if (isArabic) "لم يعثر Linux على جهاز إدخال صوت. افحص إعدادات المايك في إعدادات Linux." else "Linux did not expose a microphone input device. Check the Linux audio settings.", modifier = Modifier.padding(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-            }
-        }
-        Text(
-            if (isArabic) "المتوفر حاليًا هو مراقبة المايك، صدى بسيط وتسجيل WAV. مؤثرات تغيير الصوت المتقدمة ومزج المايك مع Decks تحتاج نقلًا إضافيًا." else "Available now: microphone monitoring, basic echo and WAV recording. Advanced voice-changing effects and routing into DJ decks require further porting.",
-            modifier = Modifier.padding(top = 14.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 11.sp
-        )
-    }
-}
-
-private fun chooseRecordingFile(): File? {
-    val chooser = JFileChooser().apply {
-        dialogTitle = "Save microphone recording"
-        dialogType = JFileChooser.SAVE_DIALOG
-        selectedFile = File("DJ-Microphone-Recording.wav")
-    }
-    if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION) return null
-    val selected = chooser.selectedFile
-    return if (selected.name.endsWith(".wav", true)) selected else File(selected.parentFile, selected.name + ".wav")
-}
-
-@Composable
-private fun SettingsPage(isArabic: Boolean, onToggleLanguage: () -> Unit, onClearLibrary: () -> Unit) {
-    Column(Modifier.fillMaxSize().padding(24.dp)) {
-        Text(if (isArabic) "الإعدادات" else "Settings", fontSize = 22.sp, fontWeight = FontWeight.Black)
-        Spacer(Modifier.height(18.dp))
-        Surface(color = DjPanel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(20.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(if (isArabic) "لغة الواجهة" else "Interface language", fontWeight = FontWeight.Bold)
-                        Text(if (isArabic) "العربية / English" else "Arabic / English", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-                    }
-                    OutlinedButton(onClick = onToggleLanguage) { Text(if (isArabic) "English" else "العربية") }
-                }
-                HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Color.White.copy(alpha = 0.06f))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(if (isArabic) "مسارات المكتبة المحفوظة" else "Saved library paths", fontWeight = FontWeight.Bold)
-                        Text(if (isArabic) "إزالة قائمة الملفات المحفوظة من تفضيلات التطبيق" else "Remove saved file paths from application preferences", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-                    }
-                    OutlinedButton(onClick = onClearLibrary) { Text(if (isArabic) "مسح المسارات" else "Clear paths") }
-                }
-            }
-        }
-        Spacer(Modifier.height(18.dp))
-        Surface(color = DjPanelRaised, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(18.dp)) {
-                Text("DJ Android → Linux", color = DjGreen, fontWeight = FontWeight.Black)
-                Text(if (isArabic) "هذا بناء Linux مستقل بمصدر داخل مستودع DJ. تطبيق Android الأصلي وملفاته لم يتم تعديلها." else "This is a separate Linux build inside the DJ repository. The original Android application and its files remain unchanged.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-                Text("Linux x86_64 • Compose Desktop • Java Sound", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
             }
         }
     }
 }
 
 @Composable
-private fun PlayerDock(
-    snapshot: AudioEngineSnapshot,
+private fun BottomPlayerDock(
+    mainSnapshot: AudioEngineSnapshot,
+    deckASnapshot: AudioEngineSnapshot,
+    deckBSnapshot: AudioEngineSnapshot,
     volume: Float,
     isArabic: Boolean,
+    accentColor: Color,
     onPlayPause: () -> Unit,
     onStop: () -> Unit,
     onVolume: (Float) -> Unit,
-    onOpenPlayer: () -> Unit
+    onOpenPlayer: () -> Unit,
+    onOpenDjStudio: () -> Unit
 ) {
     Surface(
         color = Color(0xFF10141C),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f)),
-        modifier = Modifier.fillMaxWidth().height(82.dp)
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+        modifier = Modifier.fillMaxWidth().height(74.dp)
     ) {
-        Row(Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(DjPanelRaised), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.MusicNote, null, tint = DjBlue)
+        Row(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(accentColor.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.MusicNote, null, tint = accentColor)
             }
             Spacer(Modifier.width(10.dp))
-            Column(Modifier.widthIn(min = 120.dp, max = 260.dp).clickable(onClick = onOpenPlayer)) {
-                Text(snapshot.track?.title ?: if (isArabic) "لا يوجد تشغيل" else "Nothing playing", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(snapshot.track?.artist ?: if (isArabic) "اختر مقطعاً من المكتبة" else "Choose a track from Library", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(Modifier.widthIn(min = 140.dp, max = 260.dp).clickable(onClick = onOpenPlayer)) {
+                Text(
+                    mainSnapshot.track?.title ?: if (isArabic) "لا يوجد تشغيل رئيسي" else "Nothing playing",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    mainSnapshot.track?.artist ?: if (isArabic) "اختر مقطعاً من المكتبة أو الأونلاين" else "Select from Library or Online Music",
+                    fontSize = 10.sp,
+                    color = Color(0xFFA0ACBE),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            Spacer(Modifier.weight(1f))
-            IconButton(onClick = onStop) { Icon(Icons.Filled.Stop, null) }
-            FilledIconButton(onClick = onPlayPause, enabled = snapshot.track != null) {
-                Icon(if (snapshot.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, null)
+
+            Spacer(Modifier.width(16.dp))
+
+            // Quick Deck A & Deck B live badges
+            Surface(
+                color = Color(0xFF1C2330),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.clickable(onClick = onOpenDjStudio)
+            ) {
+                Text(
+                    "Deck A: ${deckASnapshot.track?.title?.take(18) ?: "Empty"} (${deckASnapshot.effectiveBpm.toInt()} BPM)",
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    fontSize = 10.sp,
+                    color = accentColor
+                )
             }
-            Spacer(Modifier.width(12.dp))
-            Icon(Icons.Filled.VolumeUp, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Slider(value = volume, onValueChange = onVolume, modifier = Modifier.width(130.dp))
             Spacer(Modifier.width(8.dp))
-            Text("${formatTime(snapshot.positionMs)}${if (snapshot.durationMs > 0) " / ${formatTime(snapshot.durationMs)}" else ""}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
+            Surface(
+                color = Color(0xFF1C2330),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.clickable(onClick = onOpenDjStudio)
+            ) {
+                Text(
+                    "Deck B: ${deckBSnapshot.track?.title?.take(18) ?: "Empty"} (${deckBSnapshot.effectiveBpm.toInt()} BPM)",
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    fontSize = 10.sp,
+                    color = DjGreen
+                )
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            IconButton(onClick = onStop) { Icon(Icons.Filled.Stop, null, tint = Color.White) }
+            FilledIconButton(onClick = onPlayPause, enabled = mainSnapshot.track != null) {
+                Icon(if (mainSnapshot.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, null)
+            }
+            Spacer(Modifier.width(10.dp))
+            Icon(Icons.Filled.VolumeUp, null, tint = Color(0xFFA0ACBE))
+            Slider(value = volume, onValueChange = onVolume, modifier = Modifier.width(120.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "${formatClock(mainSnapshot.positionMs)} / ${formatClock(mainSnapshot.durationMs)}",
+                color = Color(0xFFA0ACBE),
+                fontSize = 10.sp
+            )
         }
     }
 }
 
-private fun formatTime(milliseconds: Long): String {
+private fun chooseAudioFiles(): List<File> {
+    val chooser = JFileChooser().apply {
+        dialogTitle = "Select audio files for DJ Desktop Studio"
+        isMultiSelectionEnabled = true
+        fileFilter = FileNameExtensionFilter(
+            "Audio files (MP3, WAV, OGG, FLAC, AIFF)",
+            *DesktopLibrary.supportedExtensions.toTypedArray()
+        )
+    }
+    return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+        chooser.selectedFiles?.toList().orEmpty()
+    } else emptyList()
+}
+
+private fun chooseDirectory(): File? {
+    val chooser = JFileChooser().apply {
+        dialogTitle = "Select music folder to scan"
+        fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+    }
+    return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
+}
+
+private fun formatClock(milliseconds: Long): String {
     if (milliseconds <= 0L) return "00:00"
     val totalSeconds = milliseconds / 1000L
     return "%02d:%02d".format(totalSeconds / 60L, totalSeconds % 60L)

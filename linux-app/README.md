@@ -1,45 +1,49 @@
-# DJ Android → Linux desktop port
+# DJ Desktop Studio – Linux Pro Edition (`linux-app`)
 
-This folder is a separate Linux-native port built from the Android application's product direction and feature set. It does **not** run the Android APK, and it does not use the existing `web/app` desktop application.
+This standalone Gradle project under `linux-app/` is the native **Linux Desktop** version of the DJ application built with Kotlin, Compose Desktop, and a real-time Java Sound DSP engine.
 
-The original Android application under `app/` remains independent and unchanged.
+## Core Capabilities
 
-## Current Linux port
+1. **Desktop UI & Customization**:
+   - Multi-pane desktop interface matching the Android sections (`Library`, `Player`, `DJ Studio`, `Equalizer & FX`, `Online Music`, `AI Moods`, `Radio`, `Holy Quran`, `Mic / Karaoke`, `Settings & Updates`).
+   - Customizable top toolbar (pin/unpin quick search, theme toggle, Arabic RTL / English LTR switch, audio device badge, and updater badge).
+   - Dark & Light studio themes + 5 accent color palettes (`Electric Blue`, `Emerald Green`, `Sunset Amber`, `Royal Purple`, `Crimson Club`).
+   - Compact/Mini mode, Full-Screen mode (`F11`), and keyboard shortcuts (`Space`, `Alt+Left/Right`, `F11`).
 
-- Native Linux window and desktop packaging with Compose Desktop.
-- Local music library: add individual files or scan a folder.
-- Persistent local library paths and favourites.
-- Java Sound playback with MP3, OGG/Vorbis and FLAC service-provider decoders.
-- Main player with volume, pause/resume, stop and seek for local files.
-- Two independent DJ decks with a software crossfader.
-- Ten-band PCM equalizer and presets.
-- Direct internet audio stream input for radio and online playback.
-- Direct Quran recitation URL playback.
-- Linux microphone device discovery, monitoring, echo and WAV recording.
-- Arabic/English interface.
+2. **Real-Time Graphical Equalizer & Audio DSP Effects (`DesktopDspEffects.kt`)**:
+   - Interactive composite frequency-response curve (`20 Hz – 20 kHz`) + 10-band biquad peaking equalizer (`31 Hz – 16 kHz`) + Preamp + 12 professional presets + `.json` preset export/import.
+   - 8 real-time stereo PCM effect processors routable to `Master`, `Deck A`, or `Deck B`:
+     - **Reverb** (Freeverb-style comb + all-pass network: room size, damping, wet/dry mix)
+     - **Flanger** (LFO-modulated fractional delay line: rate, depth, feedback, mix)
+     - **Echo / Delay** (stereo delay line: delay ms, feedback, wet mix)
+     - **Chorus** (quadrature stereo modulated delay: rate, depth, mix)
+     - **Phaser** (4-stage cascaded all-pass sweep: rate, depth, feedback, mix)
+     - **Distortion / Saturation** (soft-clip waveshaper + tone filter + gain compensation)
+     - **Resonant Low-Pass & High-Pass Filters** (cutoff Hz, resonance Q)
+     - **Sub-Bass Enhancer, Stereo Width (Mid/Side), Pan Balance, Auto-Gain Leveler & Brickwall Soft Limiter**.
 
-## Build on Linux
+3. **Dual-Deck Pro DJ Studio (`DesktopAudioEngine.kt` & `LinuxPagesDjAndSettings.kt`)**:
+   - Independent `Deck A` & `Deck B` with simultaneous playback, variable pitch/tempo resampling (`±8%`, `±16%`, `±50%` + pitch bend), automatic BPM & Camelot harmonic key detection, and `SYNC`.
+   - Interactive animated waveform canvas with beat-grid markers, 4 color-coded Hot Cues per deck, Beat Loops (`1/2` to `8` beats, In/Out, `½x`/`2x`), 3-band per-deck EQ with `KILL` switches, live stereo VU meters, and Headphone Cue (`PFL`) routing.
+   - Crossfader with selectable curves (`Equal Power`, `Linear`, `Sharp Cut`), timed smooth transitions (`2s–16s`), Smart Auto-DJ mode (keeping manual controls live at all times), 8-Pad DJ Soundboard/Sampler, and Live Master WAV Mix Recording (`~/Music/DJ-Mixes/`).
 
-Use JDK 21 or newer, then run from the repository root:
+4. **AI Smart Music & Mood System + Unified Online Music (`OnlineAndMoodEngine.kt`)**:
+   - 100% free local hybrid AI mood classification, anti-repetition playlist generator, and harmonic/BPM next-track transition recommender.
+   - Unified Online Music page combining **Albumaty** (Arabic), **Audius** (English, Afro/Afrobeat, Sudanese), and **Hiba Music** (Classics & Oldies) into one continuous mixed discovery & playback experience.
+
+5. **Independent Native Linux Auto-Updater (`LinuxAutoUpdater.kt`)**:
+   - Queries GitHub Releases for `mahmoudhindam9-stack/DJ`, strictly filtering for Linux releases (`android-linux-v*` / `linux-v*` with `.deb` assets matching host architecture) and ignoring Android `.apk` releases.
+   - Supports startup & 6-hour periodic background checks, manual check, Stable/Beta channels, background download, **SHA-256 checksum verification**, pre-upgrade library backup & rollback, one-click installation (`pkexec apt-get install`), and update history.
+
+## Build, Test & Package Commands
 
 ```bash
+# Run Linux unit tests
 ./gradlew -p linux-app test
+
+# Run the Linux desktop application directly
 ./gradlew -p linux-app run
+
+# Package native Linux Debian (.deb) installer
 ./gradlew -p linux-app packageDeb
 ```
-
-The Debian package is written under `linux-app/build/compose/binaries/`.
-
-## Platform differences still being ported
-
-Android-specific capabilities do not exist as-is on Linux. The following need dedicated Linux adapters before the Linux edition can claim full Android feature parity:
-
-- Android Media3 playback services, media notifications and audio-session routing.
-- Third-party music catalogues and their dedicated search/download APIs.
-- Cloud sync and Android sign-in handoff.
-- Full Quran reader, reciter/surah catalogue and offline downloads.
-- Advanced DJ sampler, beat sync, scratch, BPM analysis, waveform and crossfade matching.
-- Advanced karaoke voice effects and device-specific Bluetooth routing.
-- Android home-screen widgets and background workers.
-
-These are explicitly tracked as porting work rather than hidden behind UI-only placeholders.

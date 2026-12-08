@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.djdesktop"
-version = "4.0.0"
+version = "4.1.0"
 
 kotlin {
     jvmToolchain(21)
@@ -40,6 +40,7 @@ compose.desktop {
                 "java.logging",
                 "java.xml",
                 "java.management",
+                "jdk.crypto.ec",
                 "jdk.unsupported"
             )
             linux {

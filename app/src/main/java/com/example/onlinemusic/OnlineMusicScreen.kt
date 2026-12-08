@@ -19,6 +19,8 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Headset
 import androidx.compose.material.icons.filled.MusicNote
@@ -59,10 +61,10 @@ fun OnlineMusicScreen(
 ) {
     val scope = rememberCoroutineScope()
     val isArabic by com.example.ui.locale.AppLanguageManager.isArabicFlow.collectAsState()
-    var selectedSource by rememberSaveable { mutableStateOf("albumaty") }
     var showQueue by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
+        // Unified Cultural & Language Filter Chips Bar (matching Linux Unified Online Music Page)
         Row(
             Modifier
                 .fillMaxWidth()
@@ -70,31 +72,49 @@ fun OnlineMusicScreen(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            FilterChip(
-                selected = selectedSource == "albumaty",
-                onClick = { selectedSource = "albumaty" },
-                label = { Text(if (isArabic) "🇦🇪 عربي" else "🇦🇪 Arabic", maxLines = 1) },
-                modifier = Modifier.weight(1f)
-            )
-            FilterChip(
-                selected = selectedSource == "hiba",
-                onClick = { selectedSource = "hiba" },
-                label = { Text(if (isArabic) "🎼 كلاسيك" else "🎼 Classics", maxLines = 1) },
-                modifier = Modifier.weight(1f)
-            )
-            FilterChip(
-                selected = selectedSource == "audius",
-                onClick = { selectedSource = "audius" },
-                label = { Text(if (isArabic) "🌎 أجنبي" else "🌎 Foreign", maxLines = 1) },
-                modifier = Modifier.weight(1f)
-            )
+            LazyRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items(UnifiedCulturalFilter.entries, key = { it.id }) { filter ->
+                    FilterChip(
+                        modifier = Modifier.testTag("cultural_chip_${filter.id}"),
+                        selected = viewModel.activeCulturalFilter == filter && !viewModel.showFavoritesOnly,
+                        onClick = { viewModel.selectCulturalFilter(filter) },
+                        label = {
+                            Text(
+                                if (isArabic) filter.labelAr else filter.labelEn,
+                                maxLines = 1
+                            )
+                        }
+                    )
+                }
+                item(key = "fav_chip") {
+                    FilterChip(
+                        modifier = Modifier.testTag("online_favorites_chip"),
+                        selected = viewModel.showFavoritesOnly,
+                        onClick = { viewModel.toggleFavoritesFilter() },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.Favorite,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                if (isArabic) "المفضلة (${viewModel.unifiedFavoriteIds.size})"
+                                else "Favorites (${viewModel.unifiedFavoriteIds.size})",
+                                maxLines = 1
+                            )
+                        }
+                    )
+                }
+            }
+
             IconButton(
-                onClick = {
-                    when (selectedSource) {
-                        "audius" -> viewModel.loadAudiusHome(true)
-                        "albumaty" -> viewModel.loadHome(true)
-                    }
-                },
+                onClick = { viewModel.loadUnifiedFeedForCategory(viewModel.activeCulturalFilter, force = true) },
                 modifier = Modifier.size(36.dp)
             ) {
                 Icon(Icons.Filled.Refresh, contentDescription = if (isArabic) "تحديث" else "Refresh")
@@ -108,14 +128,11 @@ fun OnlineMusicScreen(
         }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (selectedSource) {
-                "audius" -> AudiusOnlineScreen(viewModel, playerController, scope)
-                "hiba" -> HibaMusicScreen(
-                    playerController = playerController,
-                    onShowQueue = { showQueue = true }
-                )
-                else -> AlbumatyOnlineScreen(viewModel, playerController, scope)
-            }
+            UnifiedOnlineCatalogScreen(
+                viewModel = viewModel,
+                playerController = playerController,
+                scope = scope
+            )
         }
     }
 
@@ -135,7 +152,7 @@ fun OnlineMusicScreen(
 }
 
 @Composable
-private fun AlbumatyOnlineScreen(
+private fun UnifiedOnlineCatalogScreen(
     viewModel: OnlineMusicViewModel,
     playerController: AudioPlayerController,
     scope: CoroutineScope
@@ -152,7 +169,13 @@ private fun AlbumatyOnlineScreen(
         pendingDownload = null
         if (uri == null || pending == null) return@rememberLauncherForActivityResult
         scope.launch {
-            runCatching { viewModel.downloadTrack(pending.audioUrl, context.contentResolver, uri) }
+            runCatching {
+                when (pending.source) {
+                    "AUDIUS" -> viewModel.downloadAudiusTrack(pending.audioUrl, context.contentResolver, uri)
+                    "HIBA" -> viewModel.downloadHibaTrack(pending.audioUrl, context.contentResolver, uri)
+                    else -> viewModel.downloadTrack(pending.audioUrl, context.contentResolver, uri)
+                }
+            }
         }
     }
 
@@ -165,68 +188,147 @@ private fun AlbumatyOnlineScreen(
         val trimmed = query.trim()
         if (trimmed.length >= 2) {
             delay(350)
-            viewModel.searchAlbumaty(trimmed)
+            viewModel.searchUnifiedOnlineMusic(trimmed)
         } else if (trimmed.isBlank()) {
-            viewModel.clearAlbumatySearch()
+            viewModel.clearUnifiedSearch()
         }
     }
 
-    fun playSong(
-        link: AlbumatyLink,
-        collection: List<AlbumatyLink> = listOf(link),
-        albumFallback: String = "Online Music"
+    fun toAudioItemForQueue(item: UnifiedOnlineTrackItem, fallbackAlbum: String = "Unified Online Music"): AudioItem? {
+        item.albumatyLink?.let { return UnifiedPlaybackQueue.albumatyLinkToAudioItem(it, fallbackAlbum) }
+        item.audiusTrack?.let {
+            AudiusTrackCatalog.register(it)
+            return UnifiedPlaybackQueue.audiusTrackToAudioItem(it)
+        }
+        return null
+    }
+
+    fun playUnifiedItem(
+        item: UnifiedOnlineTrackItem,
+        collection: List<UnifiedOnlineTrackItem> = listOf(item),
+        albumFallback: String = "Unified Online Music"
     ) {
-        val same = playerController.currentSong?.id == link.url
+        val same = playerController.currentSong?.id == item.id
         if (same) {
             playerController.togglePlayPause()
             return
         }
-        val songLinks = collection
-            .filter { it.isSong() }
-            .let { filtered ->
-                if (filtered.any { it.url == link.url }) filtered else listOf(link) + filtered
+
+        // Direct Hiba resolution if selected track is from Hiba Classics
+        val hibaLink = item.hibaLink
+        if (hibaLink != null) {
+            scope.launch {
+                runCatching { viewModel.resolveHibaTrack(hibaLink) }.onSuccess { track ->
+                    val audioUrl = track.streamUrl ?: return@onSuccess
+                    val audioItem = AudioItem(
+                        id = item.id,
+                        title = item.title,
+                        artist = item.artist,
+                        album = "Oldies / ذكريات",
+                        durationMs = 0L,
+                        uri = Uri.parse(audioUrl)
+                    )
+                    playerController.play(audioItem, listOf(audioItem))
+                }
             }
-            .distinctBy { it.url }
-        val queue = songLinks.map { UnifiedPlaybackQueue.albumatyLinkToAudioItem(it, albumFallback) }
-        val startIndex = songLinks.indexOfFirst { it.url == link.url }.coerceAtLeast(0)
-        playerController.playCollection(queue, startIndex)
+            return
+        }
+
+        val queueItems = collection.mapNotNull { toAudioItemForQueue(it, albumFallback) }
+            .let { list ->
+                val target = toAudioItemForQueue(item, albumFallback)
+                if (target != null && list.none { it.id == target.id }) listOf(target) + list else list
+            }
+            .distinctBy { it.id }
+
+        if (queueItems.isNotEmpty()) {
+            val startIndex = queueItems.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+            playerController.playCollection(queueItems, startIndex)
+        }
     }
 
-    fun downloadSong(link: AlbumatyLink) {
+    fun downloadUnifiedItem(item: UnifiedOnlineTrackItem) {
         scope.launch {
-            runCatching { viewModel.resolveTrack(link) }.onSuccess { track ->
-                val audio = track.downloadUrl ?: track.streamUrl ?: return@onSuccess
-                pendingDownload = PendingOnlineDownload(track.title, audio)
-                saveDownloadLauncher.launch(suggestedFileName(track.title))
+            when {
+                item.albumatyLink != null -> {
+                    runCatching { viewModel.resolveTrack(item.albumatyLink) }.onSuccess { track ->
+                        val audio = track.downloadUrl ?: track.streamUrl ?: return@onSuccess
+                        pendingDownload = PendingOnlineDownload(track.title, audio, "ALBUMATY")
+                        saveDownloadLauncher.launch(suggestedFileName(track.title))
+                    }
+                }
+                item.audiusTrack != null -> {
+                    runCatching { viewModel.resolveAudiusTrack(item.audiusTrack) }.onSuccess { track ->
+                        val audio = track.downloadUrl ?: track.streamUrl ?: return@onSuccess
+                        pendingDownload = PendingOnlineDownload(track.title, audio, "AUDIUS")
+                        saveDownloadLauncher.launch(suggestedFileName(track.title))
+                    }
+                }
+                item.hibaLink != null -> {
+                    runCatching { viewModel.resolveHibaTrack(item.hibaLink) }.onSuccess { track ->
+                        val audio = track.downloadUrl ?: track.streamUrl ?: return@onSuccess
+                        pendingDownload = PendingOnlineDownload(track.title, audio, "HIBA")
+                        saveDownloadLauncher.launch(suggestedFileName(track.title))
+                    }
+                }
             }
         }
     }
 
-    fun queueSong(link: AlbumatyLink, albumFallback: String = "Online Music") {
-        playerController.enqueueOnlineSong(UnifiedPlaybackQueue.albumatyLinkToAudioItem(link, albumFallback))
-    }
-
-    fun sendToDeck(link: AlbumatyLink, deck: OnlineDeckTarget) {
+    fun queueUnifiedItem(item: UnifiedOnlineTrackItem, albumFallback: String = "Unified Online Music") {
+        toAudioItemForQueue(item, albumFallback)?.let { audioItem ->
+            playerController.enqueueOnlineSong(audioItem)
+            return
+        }
+        val hibaLink = item.hibaLink ?: return
         scope.launch {
-            runCatching { viewModel.resolveTrack(link) }.onSuccess { track ->
-                val audio = track.streamUrl ?: return@onSuccess
-                OnlineDjBridge.send(
+            runCatching { viewModel.resolveHibaTrack(hibaLink) }.onSuccess { track ->
+                val audioUrl = track.streamUrl ?: return@onSuccess
+                playerController.enqueueOnlineSong(
                     AudioItem(
-                        link.url,
-                        track.title,
-                        track.artist.ifBlank { "Albumaty" },
-                        track.album ?: "Online Music",
-                        0L,
-                        Uri.parse(audio)
-                    ),
-                    deck
+                        id = item.id,
+                        title = item.title,
+                        artist = item.artist,
+                        album = albumFallback,
+                        durationMs = 0L,
+                        uri = Uri.parse(audioUrl)
+                    )
                 )
             }
         }
     }
 
-    fun activate(link: AlbumatyLink, collection: List<AlbumatyLink> = listOf(link)) {
-        if (link.isSong()) playSong(link, collection) else viewModel.openSection(link)
+    fun sendUnifiedToDeck(item: UnifiedOnlineTrackItem, deck: OnlineDeckTarget) {
+        scope.launch {
+            val resolved = when {
+                item.albumatyLink != null -> runCatching { viewModel.resolveTrack(item.albumatyLink) }.getOrNull()
+                item.audiusTrack != null -> runCatching { viewModel.resolveAudiusTrack(item.audiusTrack) }.getOrNull()
+                item.hibaLink != null -> runCatching { viewModel.resolveHibaTrack(item.hibaLink) }.getOrNull()
+                else -> null
+            } ?: return@launch
+
+            val audio = resolved.streamUrl ?: return@launch
+            OnlineDjBridge.send(
+                AudioItem(
+                    item.id,
+                    resolved.title,
+                    resolved.artist.ifBlank { item.artist },
+                    resolved.album ?: item.categoryBadge,
+                    0L,
+                    Uri.parse(audio)
+                ),
+                deck
+            )
+        }
+    }
+
+    fun activateAlbumatyLink(link: AlbumatyLink, collection: List<AlbumatyLink> = listOf(link)) {
+        if (link.isSong()) {
+            val unified = link.toUnifiedItem()
+            playUnifiedItem(unified, collection.filter { it.isSong() }.map { it.toUnifiedItem() })
+        } else {
+            viewModel.openSection(link)
+        }
     }
 
     viewModel.section?.let { section ->
@@ -235,11 +337,17 @@ private fun AlbumatyOnlineScreen(
             isLoading = viewModel.isLoading,
             errorMessage = viewModel.errorMessage,
             onBack = viewModel::closeSection,
-            onOpen = { link -> activate(link, section.content) },
-            onPlay = { link -> playSong(link, section.content, section.title.ifBlank { "Online Music" }) },
-            onDownload = ::downloadSong,
-            onQueue = { link -> queueSong(link, section.title.ifBlank { "Online Music" }) },
-            onDeck = ::sendToDeck,
+            onOpen = { link -> activateAlbumatyLink(link, section.content) },
+            onPlay = { link ->
+                playUnifiedItem(
+                    link.toUnifiedItem(),
+                    section.content.filter { it.isSong() }.map { it.toUnifiedItem() },
+                    section.title.ifBlank { "Online Music" }
+                )
+            },
+            onDownload = { link -> downloadUnifiedItem(link.toUnifiedItem()) },
+            onQueue = { link -> queueUnifiedItem(link.toUnifiedItem(), section.title.ifBlank { "Online Music" }) },
+            onDeck = { link, deck -> sendUnifiedToDeck(link.toUnifiedItem(), deck) },
             playerController = playerController
         )
         return
@@ -247,18 +355,62 @@ private fun AlbumatyOnlineScreen(
 
     val normalized = query.trim()
     val isSearching = normalized.isNotBlank()
-    val hasSearchResults = viewModel.albumatySearchResults.isNotEmpty()
 
-    val searchSongs = if (hasSearchResults) viewModel.albumatySearchResults.filter { it.isSong() } else emptyList()
-    val searchAlbums = if (hasSearchResults) viewModel.albumatySearchResults.filter { it.isAlbum() } else emptyList()
-    val searchArtists = if (hasSearchResults) viewModel.albumatySearchResults.filter { it.isArtist() } else emptyList()
+    // Combined Unified Search Results across Albumaty + Audius + Hiba Music
+    val unifiedSearchSongs = remember(
+        viewModel.albumatySearchResults,
+        viewModel.audiusSearchResults,
+        viewModel.hibaSearchResults
+    ) {
+        val albSongs = viewModel.albumatySearchResults.filter { it.isSong() }.map { it.toUnifiedItem() }
+        val audSongs = viewModel.audiusSearchResults.map { it.toUnifiedItem() }
+        val hibSongs = viewModel.hibaSearchResults.map { it.toUnifiedItem() }
+        val merged = mutableListOf<UnifiedOnlineTrackItem>()
+        val maxLen = maxOf(albSongs.size, audSongs.size, hibSongs.size)
+        for (i in 0 until maxLen) {
+            albSongs.getOrNull(i)?.let { merged += it }
+            audSongs.getOrNull(i)?.let { merged += it }
+            hibSongs.getOrNull(i)?.let { merged += it }
+        }
+        merged.distinctBy { it.id }
+    }
+
+    val searchAlbums = if (viewModel.albumatySearchResults.isNotEmpty()) {
+        viewModel.albumatySearchResults.filter { it.isAlbum() }
+    } else emptyList()
+    val searchArtists = if (viewModel.albumatySearchResults.isNotEmpty()) {
+        viewModel.albumatySearchResults.filter { it.isArtist() }
+    } else emptyList()
+
+    val displayedHomeFeed = remember(
+        viewModel.unifiedContinuousFeed,
+        viewModel.home.songs,
+        viewModel.unifiedFavoriteIds,
+        viewModel.showFavoritesOnly,
+        normalized
+    ) {
+        val base = if (viewModel.unifiedContinuousFeed.isNotEmpty()) {
+            viewModel.unifiedContinuousFeed
+        } else {
+            viewModel.home.songs.map { it.toUnifiedItem() }
+        }
+        val favFiltered = if (viewModel.showFavoritesOnly) {
+            base.filter { it.id in viewModel.unifiedFavoriteIds }
+        } else base
+
+        if (normalized.isBlank()) favFiltered
+        else favFiltered.filter {
+            it.title.contains(normalized, true) ||
+                it.artist.contains(normalized, true) ||
+                it.categoryBadge.contains(normalized, true)
+        }
+    }
 
     val localAlbums = viewModel.home.albums.filter { normalized.isBlank() || it.title.contains(normalized, true) }
-    val localSongs = viewModel.home.songs.filter { normalized.isBlank() || it.title.contains(normalized, true) }
     val localArtists = viewModel.home.artists.filter { normalized.isBlank() || it.title.contains(normalized, true) }
 
     Column(Modifier.fillMaxSize()) {
-        // Compact unified Search + Smart AI Mood input bar
+        // Compact Unified Search + Smart AI Mood Input Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -277,13 +429,20 @@ private fun AlbumatyOnlineScreen(
                     {
                         IconButton(onClick = {
                             query = ""
-                            viewModel.clearAlbumatySearch()
+                            viewModel.clearUnifiedSearch()
                         }) {
                             Icon(Icons.Filled.Close, contentDescription = if (isArabic) "مسح" else "Clear")
                         }
                     }
                 } else null,
-                placeholder = { Text(if (isArabic) "ابحث أو اطلب مود (مثال: حزين، روقان، فرح)" else "Search or ask AI mood (e.g. sad, chill, party)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                placeholder = {
+                    Text(
+                        if (isArabic) "ابحث في كل المصادر (عربي، أجنبي، كلاسيك، سوداني، أفرو) أو اطلب مود..."
+                        else "Search all sources (Arabic, English, Classics, Sudanese, Afro) or ask AI mood...",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = {
                     val trimmed = query.trim()
@@ -306,7 +465,7 @@ private fun AlbumatyOnlineScreen(
             }
         }
 
-        // Compact single-line Mood Chips bar
+        // Quick-Selection Mood & Category Chips Bar (Matched with Linux Unified Online Music Page)
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -314,7 +473,7 @@ private fun AlbumatyOnlineScreen(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (viewModel.moodPlaylist.isNotEmpty() || viewModel.moodPlaylistError != null) {
+            if (viewModel.moodPlaylist.isNotEmpty() || viewModel.unifiedMoodItems.isNotEmpty() || viewModel.moodPlaylistError != null) {
                 item(key = "clear_mood") {
                     AssistChip(
                         onClick = { viewModel.clearMoodPlaylist() },
@@ -325,7 +484,8 @@ private fun AlbumatyOnlineScreen(
             items(MoodCategory.entries, key = { it.id }) { category ->
                 FilterChip(
                     modifier = Modifier.testTag("mood_chip_${category.id}"),
-                    selected = viewModel.moodPlaylistTitle == category.title && viewModel.moodPlaylist.isNotEmpty(),
+                    selected = viewModel.moodPlaylistTitle == category.title &&
+                        (viewModel.moodPlaylist.isNotEmpty() || viewModel.unifiedMoodItems.isNotEmpty()),
                     onClick = { viewModel.buildMoodPlaylist(category, refresh = true) },
                     label = { Text(category.title, maxLines = 1) }
                 )
@@ -365,8 +525,16 @@ private fun AlbumatyOnlineScreen(
             }
         }
 
-        // Maximum-height full-screen scrollable song area
-        if (viewModel.isLoading && viewModel.home.albums.isEmpty() && viewModel.home.songs.isEmpty() && viewModel.moodPlaylist.isEmpty()) {
+        // Active Unified Mood List (combines Albumaty, Audius, and Hiba results)
+        val activeMoodItems = remember(viewModel.unifiedMoodItems, viewModel.moodPlaylist, viewModel.moodPlaylistTitle) {
+            if (viewModel.unifiedMoodItems.isNotEmpty()) {
+                viewModel.unifiedMoodItems
+            } else {
+                viewModel.moodPlaylist.map { it.toUnifiedItem(viewModel.moodPlaylistTitle.ifBlank { "Mood Mix" }) }
+            }
+        }
+
+        if (viewModel.isLoading && displayedHomeFeed.isEmpty() && activeMoodItems.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
@@ -378,8 +546,7 @@ private fun AlbumatyOnlineScreen(
                 contentPadding = PaddingValues(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // 1. Active Mood / AI Playlist songs displayed directly in the main scrollable list
-                if (viewModel.moodPlaylist.isNotEmpty()) {
+                if (activeMoodItems.isNotEmpty()) {
                     val moodMixName = viewModel.moodPlaylistTitle.ifBlank { "Mood Mix" }
                     item(key = "mood_header") {
                         Row(
@@ -390,7 +557,7 @@ private fun AlbumatyOnlineScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "$moodMixName (${viewModel.moodPlaylist.size})",
+                                text = "$moodMixName (${activeMoodItems.size})",
                                 modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
@@ -413,10 +580,8 @@ private fun AlbumatyOnlineScreen(
                             }
                             FilledTonalButton(
                                 onClick = {
-                                    viewModel.moodPlaylist.forEach { link ->
-                                        playerController.enqueueOnlineSong(
-                                            UnifiedPlaybackQueue.albumatyLinkToAudioItem(link, moodMixName)
-                                        )
+                                    activeMoodItems.forEach { item ->
+                                        queueUnifiedItem(item, moodMixName)
                                     }
                                 },
                                 enabled = !viewModel.isBuildingMoodPlaylist,
@@ -427,72 +592,50 @@ private fun AlbumatyOnlineScreen(
                         }
                     }
 
-                    items(viewModel.moodPlaylist, key = { "mood_${it.url}" }) { link ->
-                        OnlineSongCard(
-                            link = link,
-                            onPlay = { playSong(it, viewModel.moodPlaylist, moodMixName) },
-                            onDownload = ::downloadSong,
-                            onQueue = { queueSong(it, moodMixName) },
-                            onDeck = ::sendToDeck,
+                    items(activeMoodItems, key = { "mood_${it.id}" }) { item ->
+                        UnifiedOnlineSongCard(
+                            item = item,
+                            isFavorite = item.id in viewModel.unifiedFavoriteIds,
+                            onToggleFavorite = { viewModel.toggleFavoriteOnlineTrack(item.id) },
+                            onPlay = { playUnifiedItem(it, activeMoodItems, moodMixName) },
+                            onDownload = ::downloadUnifiedItem,
+                            onQueue = { queueUnifiedItem(it, moodMixName) },
+                            onDeck = ::sendUnifiedToDeck,
                             playerController = playerController
                         )
                     }
-                } else if (isSearching && hasSearchResults) {
-                    // 2. Direct Search Results
-                    if (searchSongs.isNotEmpty()) {
-                        items(searchSongs, key = { "s_song_${it.url}" }) { link ->
-                            OnlineSongCard(
-                                link = link,
-                                onPlay = { playSong(it, searchSongs) },
-                                onDownload = ::downloadSong,
-                                onQueue = { queueSong(it) },
-                                onDeck = ::sendToDeck,
-                                playerController = playerController
-                            )
-                        }
+                } else if (isSearching && unifiedSearchSongs.isNotEmpty()) {
+                    items(unifiedSearchSongs, key = { "s_song_${it.id}" }) { item ->
+                        UnifiedOnlineSongCard(
+                            item = item,
+                            isFavorite = item.id in viewModel.unifiedFavoriteIds,
+                            onToggleFavorite = { viewModel.toggleFavoriteOnlineTrack(item.id) },
+                            onPlay = { playUnifiedItem(it, unifiedSearchSongs) },
+                            onDownload = ::downloadUnifiedItem,
+                            onQueue = { queueUnifiedItem(it) },
+                            onDeck = ::sendUnifiedToDeck,
+                            playerController = playerController
+                        )
                     }
                     if (searchAlbums.isNotEmpty()) {
                         item(key = "s_albums_hdr") { SectionHeader(if (isArabic) "الألبومات" else "Albums") }
                         items(searchAlbums, key = { "s_album_${it.url}" }) { link ->
-                            SectionLinkCard(link) { activate(it, searchAlbums) }
+                            SectionLinkCard(link) { activateAlbumatyLink(it, searchAlbums) }
                         }
                     }
                     if (searchArtists.isNotEmpty()) {
                         item(key = "s_artists_hdr") { SectionHeader(if (isArabic) "الفنانون" else "Artists") }
                         items(searchArtists, key = { "s_artist_${it.url}" }) { link ->
-                            SectionLinkCard(link) { activate(it, searchArtists) }
-                        }
-                    }
-                } else if (isSearching) {
-                    if (localSongs.isNotEmpty()) {
-                        items(localSongs, key = { "l_song_${it.url}" }) { link ->
-                            OnlineSongCard(
-                                link = link,
-                                onPlay = { playSong(it, localSongs, "New Songs") },
-                                onDownload = ::downloadSong,
-                                onQueue = { queueSong(it, "New Songs") },
-                                onDeck = ::sendToDeck,
-                                playerController = playerController
-                            )
-                        }
-                    }
-                    if (localAlbums.isNotEmpty()) {
-                        items(localAlbums, key = { "l_album_${it.url}" }) { link ->
-                            SectionLinkCard(link) { activate(it, localAlbums) }
-                        }
-                    }
-                    if (localArtists.isNotEmpty()) {
-                        items(localArtists, key = { "l_artist_${it.url}" }) { link ->
-                            SectionLinkCard(link) { activate(it, localArtists) }
+                            SectionLinkCard(link) { activateAlbumatyLink(it, searchArtists) }
                         }
                     }
                 } else {
-                    // 3. Default Home Browse — Songs first for immediate access
+                    // Default Continuous Mixed Home Browse across Arabic, English, Classics/Oldies, Sudanese, and Afro
                     if (viewModel.home.categories.isNotEmpty()) {
                         item(key = "home_cats") {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(viewModel.home.categories, key = { it.url }) { link ->
-                                    Card(Modifier.clickable { activate(link) }) {
+                                    Card(Modifier.clickable { activateAlbumatyLink(link) }) {
                                         Text(
                                             link.title,
                                             Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -504,14 +647,16 @@ private fun AlbumatyOnlineScreen(
                             }
                         }
                     }
-                    if (localSongs.isNotEmpty()) {
-                        items(localSongs, key = { "h_song_${it.url}" }) { link ->
-                            OnlineSongCard(
-                                link = link,
-                                onPlay = { playSong(it, viewModel.home.songs, "New Songs") },
-                                onDownload = ::downloadSong,
-                                onQueue = { queueSong(it, "New Songs") },
-                                onDeck = ::sendToDeck,
+                    if (displayedHomeFeed.isNotEmpty()) {
+                        items(displayedHomeFeed, key = { "h_song_${it.id}" }) { item ->
+                            UnifiedOnlineSongCard(
+                                item = item,
+                                isFavorite = item.id in viewModel.unifiedFavoriteIds,
+                                onToggleFavorite = { viewModel.toggleFavoriteOnlineTrack(item.id) },
+                                onPlay = { playUnifiedItem(it, displayedHomeFeed, viewModel.activeCulturalFilter.badgeTitle) },
+                                onDownload = ::downloadUnifiedItem,
+                                onQueue = { queueUnifiedItem(it, viewModel.activeCulturalFilter.badgeTitle) },
+                                onDeck = ::sendUnifiedToDeck,
                                 playerController = playerController
                             )
                         }
@@ -519,16 +664,104 @@ private fun AlbumatyOnlineScreen(
                     if (localAlbums.isNotEmpty()) {
                         item(key = "h_albums_hdr") { SectionHeader(if (isArabic) "ألبومات جديدة" else "New Albums") }
                         items(localAlbums.take(20), key = { "h_album_${it.url}" }) { link ->
-                            SectionLinkCard(link) { activate(it, localAlbums) }
+                            SectionLinkCard(link) { activateAlbumatyLink(it, localAlbums) }
                         }
                     }
                     if (localArtists.isNotEmpty()) {
                         item(key = "h_artists_hdr") { SectionHeader(if (isArabic) "فنانون" else "Artists") }
                         items(localArtists.take(24), key = { "h_artist_${it.url}" }) { link ->
-                            SectionLinkCard(link) { activate(it, localArtists) }
+                            SectionLinkCard(link) { activateAlbumatyLink(it, localArtists) }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnifiedOnlineSongCard(
+    item: UnifiedOnlineTrackItem,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    onPlay: (UnifiedOnlineTrackItem) -> Unit,
+    onDownload: (UnifiedOnlineTrackItem) -> Unit,
+    onQueue: (UnifiedOnlineTrackItem) -> Unit,
+    onDeck: (UnifiedOnlineTrackItem, OnlineDeckTarget) -> Unit,
+    playerController: AudioPlayerController
+) {
+    val active = playerController.currentSong?.id == item.id
+    val playing = active && playerController.isPlaying
+
+    com.example.ui.components.DjSurfaceCard(
+        modifier = Modifier.fillMaxWidth().clickable { onPlay(item) },
+        tonal = active
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .background(
+                        if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                        RoundedCornerShape(10.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.MusicNote,
+                    null,
+                    tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.size(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    item.title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.Bold,
+                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    "${item.artist} • ${item.categoryBadge}",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+            IconButton(onClick = onToggleFavorite, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    contentDescription = "Favorite",
+                    tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            FilledTonalIconButton(
+                onClick = { onPlay(item) },
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    if (playing) "Pause" else "Play",
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            IconButton(onClick = { onQueue(item) }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to Playlist", modifier = Modifier.size(20.dp))
+            }
+            OnlineDeckButton { onDeck(item, it) }
+            IconButton(onClick = { onDownload(item) }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.Download, "Download", modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -542,288 +775,6 @@ private fun SectionHeader(title: String) {
         fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
     )
-}
-
-@Composable
-private fun AudiusOnlineScreen(
-    viewModel: OnlineMusicViewModel,
-    playerController: AudioPlayerController,
-    scope: CoroutineScope
-) {
-    val context = LocalContext.current
-    val isArabic by com.example.ui.locale.AppLanguageManager.isArabicFlow.collectAsState()
-    var query by rememberSaveable { mutableStateOf("") }
-    var pendingDownload by remember { mutableStateOf<PendingOnlineDownload?>(null) }
-
-    val saveDownloadLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("audio/mpeg")
-    ) { uri: Uri? ->
-        val pending = pendingDownload
-        pendingDownload = null
-        if (uri == null || pending == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            runCatching { viewModel.downloadAudiusTrack(pending.audioUrl, context.contentResolver, uri) }
-        }
-    }
-
-    LaunchedEffect(Unit) { viewModel.loadAudiusHome() }
-
-    val searchResults = viewModel.audiusSearchResults
-    val displayedTracks = if (query.isBlank()) {
-        (viewModel.audiusHome.trending + viewModel.audiusHome.latest).distinctBy { it.id }
-    } else {
-        searchResults
-    }
-
-    fun playSong(track: AudiusTrack, collection: List<AudiusTrack> = displayedTracks) {
-        val same = playerController.currentSong?.id == "audius:${track.id}"
-        if (same) {
-            playerController.togglePlayPause()
-            return
-        }
-        val list = if (collection.any { it.id == track.id }) collection else listOf(track) + collection
-        AudiusTrackCatalog.registerAll(list)
-        val queue = list.map { UnifiedPlaybackQueue.audiusTrackToAudioItem(it) }
-        val startIdx = list.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-        playerController.playCollection(queue, startIdx)
-    }
-
-    fun downloadSong(track: AudiusTrack) {
-        scope.launch {
-            runCatching { viewModel.resolveAudiusTrack(track) }.onSuccess { resolved ->
-                val audio = resolved.downloadUrl ?: resolved.streamUrl ?: return@onSuccess
-                pendingDownload = PendingOnlineDownload(resolved.title, audio)
-                saveDownloadLauncher.launch(suggestedFileName(resolved.title))
-            }
-        }
-    }
-
-    fun queueSong(track: AudiusTrack) {
-        AudiusTrackCatalog.register(track)
-        playerController.enqueueOnlineSong(UnifiedPlaybackQueue.audiusTrackToAudioItem(track))
-    }
-
-    fun sendToDeck(track: AudiusTrack, deck: OnlineDeckTarget) {
-        scope.launch {
-            runCatching { viewModel.resolveAudiusTrack(track) }.onSuccess { resolved ->
-                val audio = resolved.streamUrl ?: return@onSuccess
-                OnlineDjBridge.send(
-                    AudioItem(
-                        "audius:${track.id}",
-                        resolved.title,
-                        resolved.artist,
-                        resolved.album ?: "Audius",
-                        0L,
-                        Uri.parse(audio)
-                    ),
-                    deck
-                )
-            }
-        }
-    }
-
-    viewModel.audiusArtistDetail?.let { detail ->
-        AudiusDetailScreen(
-            detail.artist.name,
-            detail.tracks,
-            viewModel.isLoading,
-            viewModel.errorMessage,
-            viewModel::closeAudiusDetail,
-            { track -> playSong(track, detail.tracks) },
-            ::downloadSong,
-            ::queueSong,
-            ::sendToDeck,
-            playerController
-        )
-        return
-    }
-    viewModel.audiusGenreDetail?.let { (genre, tracks) ->
-        AudiusDetailScreen(
-            genre,
-            tracks,
-            viewModel.isLoading,
-            viewModel.errorMessage,
-            viewModel::closeAudiusDetail,
-            { track -> playSong(track, tracks) },
-            ::downloadSong,
-            ::queueSong,
-            ::sendToDeck,
-            playerController
-        )
-        return
-    }
-
-    Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = if (isArabic) "بحث" else "Search") },
-            trailingIcon = if (query.isNotBlank()) {
-                {
-                    IconButton(onClick = {
-                        query = ""
-                        viewModel.clearAudiusSearch()
-                    }) {
-                        Icon(Icons.Filled.Close, contentDescription = if (isArabic) "مسح" else "Clear")
-                    }
-                }
-            } else null,
-            placeholder = { Text(if (isArabic) "ابحث في الموسيقى الأجنبية" else "Search foreign music") },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = {
-                val trimmed = query.trim()
-                if (trimmed.isNotBlank()) {
-                    viewModel.searchAudius(trimmed)
-                }
-            })
-        )
-
-        LaunchedEffect(query) {
-            if (query.trim().length >= 2) {
-                delay(350)
-                viewModel.searchAudius(query.trim())
-            } else if (query.isBlank()) {
-                viewModel.clearAudiusSearch()
-            }
-        }
-
-        if (viewModel.isLoading && displayedTracks.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 8.dp),
-                contentPadding = PaddingValues(vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (query.isBlank() && viewModel.audiusHome.genres.isNotEmpty()) {
-                    item(key = "audius_genres") {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(viewModel.audiusHome.genres) { genre ->
-                                FilterChip(
-                                    selected = false,
-                                    onClick = { viewModel.openAudiusGenre(genre) },
-                                    label = { Text(genre, maxLines = 1) }
-                                )
-                            }
-                        }
-                    }
-                }
-                items(displayedTracks, key = { it.id }) { track ->
-                    AudiusSongCard(track, ::playSong, ::downloadSong, ::queueSong, ::sendToDeck, playerController)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AudiusDetailScreen(
-    title: String,
-    tracks: List<AudiusTrack>,
-    isLoading: Boolean,
-    errorMessage: String?,
-    onBack: () -> Unit,
-    onPlay: (AudiusTrack) -> Unit,
-    onDownload: (AudiusTrack) -> Unit,
-    onQueue: (AudiusTrack) -> Unit,
-    onDeck: (AudiusTrack, OnlineDeckTarget) -> Unit,
-    playerController: AudioPlayerController
-) {
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
-            }
-            Text(
-                title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            if (isLoading) CircularProgressIndicator(Modifier.size(20.dp))
-        }
-        when {
-            tracks.isEmpty() && isLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-            tracks.isEmpty() && errorMessage != null -> Box(
-                Modifier.fillMaxSize().padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(errorMessage, color = MaterialTheme.colorScheme.error)
-            }
-            else -> LazyColumn(
-                Modifier.fillMaxSize().padding(horizontal = 8.dp),
-                contentPadding = PaddingValues(vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                items(tracks, key = { it.id }) {
-                    AudiusSongCard(it, onPlay, onDownload, onQueue, onDeck, playerController)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AudiusSongCard(
-    track: AudiusTrack,
-    onPlay: (AudiusTrack) -> Unit,
-    onDownload: (AudiusTrack) -> Unit,
-    onQueue: (AudiusTrack) -> Unit,
-    onDeck: (AudiusTrack, OnlineDeckTarget) -> Unit,
-    playerController: AudioPlayerController
-) {
-    val active = playerController.currentSong?.id == "audius:${track.id}"
-    val playing = active && playerController.isPlaying
-    com.example.ui.components.DjSurfaceCard(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                Modifier
-                    .size(38.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Filled.MusicNote, null, modifier = Modifier.size(20.dp))
-            }
-            Spacer(Modifier.size(8.dp))
-            Column(Modifier.weight(1f)) {
-                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-            }
-            IconButton(onClick = { onPlay(track) }) {
-                Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play")
-            }
-            IconButton(onClick = { onQueue(track) }) {
-                Icon(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to Playlist")
-            }
-            OnlineDeckButton { onDeck(track, it) }
-            IconButton(onClick = { onDownload(track) }) {
-                Icon(Icons.Filled.Download, "Download")
-            }
-        }
-    }
 }
 
 @Composable
@@ -877,7 +828,17 @@ private fun OnlineSectionScreen(
             ) {
                 items(content, key = { it.url }) { link ->
                     if (link.isSong()) {
-                        OnlineSongCard(link, onPlay, onDownload, onQueue, onDeck, playerController)
+                        val unified = link.toUnifiedItem()
+                        UnifiedOnlineSongCard(
+                            item = unified,
+                            isFavorite = false,
+                            onToggleFavorite = {},
+                            onPlay = { onPlay(link) },
+                            onDownload = { onDownload(link) },
+                            onQueue = { onQueue(link) },
+                            onDeck = { _, deck -> onDeck(link, deck) },
+                            playerController = playerController
+                        )
                     } else {
                         SectionLinkCard(link, onOpen)
                     }
@@ -921,98 +882,6 @@ private fun SectionLinkCard(link: AlbumatyLink, onOpen: (AlbumatyLink) -> Unit) 
             )
             TextButton(onClick = { onOpen(link) }) {
                 Text(if (isArabic) "فتح" else "Open", fontWeight = FontWeight.Bold)
-            }
-        }
-    }
-}
-
-@Composable
-private fun OnlineSongCard(
-    link: AlbumatyLink,
-    onPlay: (AlbumatyLink) -> Unit,
-    onDownload: (AlbumatyLink) -> Unit,
-    onQueue: (AlbumatyLink) -> Unit,
-    onDeck: (AlbumatyLink, OnlineDeckTarget) -> Unit,
-    playerController: AudioPlayerController
-) {
-    val active = playerController.currentSong?.id == link.url
-    val playing = active && playerController.isPlaying
-    val cleanFull = remember(link.title) {
-        link.title
-            .replace(Regex("^(?:اغنية|أغنية|تحميل|استماع)\\s+", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\\s*MP3\\s*$", RegexOption.IGNORE_CASE), "")
-            .trim()
-    }
-    val songName = remember(cleanFull) {
-        if (cleanFull.contains(" - ")) cleanFull.substringBefore(" - ").trim() else cleanFull
-    }
-    val artistName = remember(cleanFull) {
-        if (cleanFull.contains(" - ")) cleanFull.substringAfter(" - ").trim() else ""
-    }
-
-    com.example.ui.components.DjSurfaceCard(
-        modifier = Modifier.fillMaxWidth().clickable { onPlay(link) },
-        tonal = active
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                Modifier
-                    .size(40.dp)
-                    .background(
-                        if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
-                        else MaterialTheme.colorScheme.surfaceVariant,
-                        RoundedCornerShape(10.dp)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Filled.MusicNote,
-                    null,
-                    tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Spacer(Modifier.size(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    songName.ifBlank { link.title },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontWeight = FontWeight.Bold,
-                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                if (artistName.isNotBlank()) {
-                    Text(
-                        artistName,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-            }
-            FilledTonalIconButton(
-                onClick = { onPlay(link) },
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(
-                    if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    if (playing) "Pause" else "Play",
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            IconButton(onClick = { onQueue(link) }, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to Playlist", modifier = Modifier.size(20.dp))
-            }
-            OnlineDeckButton { onDeck(link, it) }
-            IconButton(onClick = { onDownload(link) }, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Filled.Download, "Download", modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -1065,7 +934,11 @@ private fun OnlineDeckButton(onSelected: (OnlineDeckTarget) -> Unit) {
     }
 }
 
-private data class PendingOnlineDownload(val title: String, val audioUrl: String)
+private data class PendingOnlineDownload(
+    val title: String,
+    val audioUrl: String,
+    val source: String = "ALBUMATY"
+)
 
 private fun suggestedFileName(title: String): String {
     val safe = title.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifBlank { "online_music" }
