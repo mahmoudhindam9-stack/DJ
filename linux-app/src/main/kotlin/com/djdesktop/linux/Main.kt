@@ -178,10 +178,20 @@ fun main() = application {
                     },
                     onRestartApp = {
                         runCatching {
-                            ProcessBuilder(
-                                "sh", "-c",
-                                """sleep 1; USER_LAUNCHER="${'
-                            ).start()
+                            val restartCommand = run {
+                                val userLauncher = java.io.File(
+                                    System.getProperty("user.home"),
+                                    ".local/bin/dj-desktop-android-port"
+                                )
+                                val launcherPath = if (userLauncher.canExecute()) {
+                                    userLauncher.absolutePath
+                                } else {
+                                    "/usr/local/bin/dj-desktop-android-port"
+                                }
+                                val quotedLauncher = "'" + launcherPath.replace("'", "'\\''") + "'"
+                                "sleep 1; nohup $quotedLauncher >/dev/null 2>&1 &"
+                            }
+                            ProcessBuilder("sh", "-c", restartCommand).start()
                         }
                         exitApplication()
                     }

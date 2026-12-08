@@ -626,6 +626,7 @@ class LinuxAutoUpdater(
             currentVersion = release.cleanVersion,
             phase = LinuxUpdaterPhase.UP_TO_DATE,
             restartRequired = true,
+            terminalInstallCommand = "",
             history = loadUpdateHistory(),
             statusMessageEn = "DJ Linux v${release.cleanVersion} is installed in your user profile. Restart the app to load the new version.",
             statusMessageAr = "تم تثبيت DJ Linux v${release.cleanVersion} داخل حساب المستخدم. أعد تشغيل البرنامج لتشغيل الإصدار الجديد."
