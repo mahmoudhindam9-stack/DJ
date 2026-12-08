@@ -57,7 +57,9 @@ private fun resolveAccentColor(name: String): Color = when (name) {
 
 private enum class LinuxPage(val labelEn: String, val labelAr: String, val icon: ImageVector) {
     LIBRARY("Library", "المكتبة", Icons.Filled.LibraryMusic),
+    PLAYLISTS("Playlists", "قوائم التشغيل", Icons.Filled.QueueMusic),
     PLAYER("Player", "المشغل", Icons.Filled.PlayCircleFilled),
+    QUEUE("Play Queue", "قائمة الانتظار", Icons.Filled.QueueMusic),
     DJ_STUDIO("DJ Studio", "استوديو DJ", Icons.Filled.Album),
     EQUALIZER("Equalizer & FX", "الإكولايزر والمؤثرات", Icons.Filled.GraphicEq),
     ONLINE("Online Music", "موسيقى أونلاين", Icons.Filled.Public),
@@ -219,6 +221,10 @@ private fun DjDesktopRootApp(
     var playlists by remember { mutableStateOf(libraryStore.loadPlaylists()) }
     var customMoods by remember { mutableStateOf(libraryStore.loadCustomMoods()) }
     var recentlyPlayed by remember { mutableStateOf(libraryStore.loadRecentlyPlayed()) }
+    var playbackQueue by remember { mutableStateOf<List<DesktopTrack>>(emptyList()) }
+    var queueIndex by remember { mutableStateOf(-1) }
+    var playbackMode by remember { mutableStateOf(PlaybackMode.ORDER) }
+    var lastHandledFinishedTrackId by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     var favoritesOnly by remember { mutableStateOf(false) }
     var masterVolume by remember { mutableStateOf(0.85f) }
@@ -252,6 +258,68 @@ private fun DjDesktopRootApp(
         }
         libraryStore.recordRecentlyPlayed(track)
         recentlyPlayed = libraryStore.loadRecentlyPlayed()
+    }
+
+    fun playQueueAt(index: Int) {
+        val track = playbackQueue.getOrNull(index) ?: return
+        queueIndex = index
+        lastHandledFinishedTrackId = ""
+        mainEngine.loadTrack(track, libraryStore.loadHotCues(track.id), autoPlay = true)
+        libraryStore.recordRecentlyPlayed(track)
+        recentlyPlayed = libraryStore.loadRecentlyPlayed()
+    }
+
+    fun startPlaybackQueue(source: List<DesktopTrack>, selectedTrack: DesktopTrack) {
+        playbackQueue = (source + selectedTrack).distinctBy { it.id }
+        playQueueAt(playbackQueue.indexOfFirst { it.id == selectedTrack.id }.coerceAtLeast(0))
+    }
+
+    fun addToQueue(track: DesktopTrack) {
+        if (playbackQueue.none { it.id == track.id }) playbackQueue = playbackQueue + track
+    }
+
+    fun playNextTrack(automatic: Boolean = false) {
+        val next = PlaybackQueueRules.nextIndex(
+            playbackQueue.size, queueIndex, playbackMode, automatic = automatic
+        )
+        if (next != null) playQueueAt(next)
+    }
+
+    fun playPreviousTrack() {
+        if (mainSnapshot.positionMs > 3_500L) {
+            mainEngine.seekToMs(0L)
+            return
+        }
+        val previous = PlaybackQueueRules.previousIndex(playbackQueue.size, queueIndex, playbackMode)
+        if (previous != null) playQueueAt(previous)
+    }
+
+    fun moveQueueTrack(from: Int, to: Int) {
+        if (from !in playbackQueue.indices || to !in playbackQueue.indices || from == to) return
+        val currentId = playbackQueue.getOrNull(queueIndex)?.id
+        val reordered = playbackQueue.toMutableList()
+        val moved = reordered.removeAt(from)
+        reordered.add(to, moved)
+        playbackQueue = reordered
+        queueIndex = currentId?.let { id -> reordered.indexOfFirst { it.id == id } } ?: -1
+    }
+
+    fun removeQueueTrack(index: Int) {
+        if (index !in playbackQueue.indices) return
+        val currentId = playbackQueue.getOrNull(queueIndex)?.id
+        val remaining = playbackQueue.toMutableList().apply { removeAt(index) }
+        playbackQueue = remaining
+        queueIndex = currentId?.let { id -> remaining.indexOfFirst { it.id == id } } ?: -1
+    }
+
+    fun setMainCue() {
+        val trackId = mainSnapshot.track?.id ?: return
+        val cues = mainEngine.setHotCue(0, if (prefsState.isArabic) "علامة" else "CUE")
+        libraryStore.saveHotCues(trackId, cues)
+    }
+
+    fun triggerMainCue() {
+        if (mainSnapshot.hotCues.any { it.index == 0 }) mainEngine.triggerHotCue(0)
     }
 
     // Smooth Timed Auto-Transition helper
@@ -321,6 +389,17 @@ private fun DjDesktopRootApp(
         }
     }
 
+    LaunchedEffect(mainSnapshot.status, mainSnapshot.track?.id) {
+        val finishedId = mainSnapshot.track?.id.orEmpty()
+        if (finishedId.isNotBlank() &&
+            mainSnapshot.status.startsWith("Finished:") &&
+            lastHandledFinishedTrackId != finishedId
+        ) {
+            lastHandledFinishedTrackId = finishedId
+            playNextTrack(automatic = true)
+        }
+    }
+
     val filteredTracks = remember(tracks, query, favoritesOnly, favorites) {
         tracks.filter { track ->
             val favMatch = !favoritesOnly || track.pathOrUrl in favorites
@@ -331,6 +410,25 @@ private fun DjDesktopRootApp(
                 track.mood.contains(query, ignoreCase = true)
             favMatch && queryMatch
         }
+    }
+    val allAvailableTracks = remember(tracks, onlineFavorites, recentlyPlayed) {
+        (tracks + onlineFavorites + recentlyPlayed).distinctBy { it.id }
+    }
+
+    fun resolvePlaylistTracks(playlist: DesktopPlaylist): List<DesktopTrack> =
+        playlist.trackPaths.mapNotNull { savedPath ->
+            allAvailableTracks.firstOrNull { track ->
+                track.id == savedPath || track.pathOrUrl == savedPath || track.effectiveStreamUrl == savedPath
+            }
+        }.distinctBy { it.id }
+
+    fun addTrackToPlaylist(track: DesktopTrack, playlistId: String) {
+        playlists = playlists.map { playlist ->
+            if (playlist.id == playlistId &&
+                playlist.trackPaths.none { it == track.effectiveStreamUrl || it == track.pathOrUrl }
+            ) playlist.copy(trackPaths = playlist.trackPaths + track.effectiveStreamUrl) else playlist
+        }
+        libraryStore.savePlaylists(playlists)
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = bgColor) {
@@ -488,11 +586,9 @@ private fun DjDesktopRootApp(
                                 val deduped = tracks.distinctBy { it.normalizedSignature }
                                 tracks = deduped
                             },
-                            onPlayMain = { track ->
-                                mainEngine.play(track)
-                                libraryStore.recordRecentlyPlayed(track)
-                                recentlyPlayed = libraryStore.loadRecentlyPlayed()
-                            },
+                            onPlayMain = { track -> startPlaybackQueue(filteredTracks, track) },
+                            onAddToQueue = ::addToQueue,
+                            onAddToPlaylist = ::addTrackToPlaylist,
                             onLoadDeckA = { track ->
                                 loadTrackToDeck(true, track, autoPlay = false)
                                 selectedPage = LinuxPage.DJ_STUDIO
@@ -503,12 +599,71 @@ private fun DjDesktopRootApp(
                             }
                         )
 
-                        LinuxPage.PLAYER -> ProPlayerPage(
-                            snapshot = mainSnapshot,
-                            masterVolume = masterVolume,
+                        LinuxPage.PLAYLISTS -> LinuxPlaylistsPage(
+                            playlists = playlists,
+                            availableTracks = allAvailableTracks,
+                            queuedTracks = playbackQueue,
                             isArabic = isArabic,
                             accentColor = accentColor,
                             panelColor = panelColor,
+                            onCreatePlaylist = { name, source ->
+                                val selected = source.distinctBy { it.id }
+                                if (name.isNotBlank() && selected.isNotEmpty()) {
+                                    val created = DesktopPlaylist(
+                                        id = "pl_${System.currentTimeMillis()}",
+                                        name = name,
+                                        trackPaths = selected.map { it.effectiveStreamUrl }
+                                    )
+                                    playlists = playlists + created
+                                    libraryStore.savePlaylists(playlists)
+                                }
+                            },
+                            onPlayPlaylist = { playlist ->
+                                val playlistTracks = resolvePlaylistTracks(playlist)
+                                if (playlistTracks.isNotEmpty()) {
+                                    startPlaybackQueue(playlistTracks, playlistTracks.first())
+                                    selectedPage = LinuxPage.PLAYER
+                                }
+                            },
+                            onQueuePlaylist = { playlist ->
+                                playbackQueue = resolvePlaylistTracks(playlist)
+                                queueIndex = -1
+                                selectedPage = LinuxPage.QUEUE
+                            },
+                            onDeletePlaylist = { id ->
+                                playlists = playlists.filterNot { it.id == id }
+                                libraryStore.savePlaylists(playlists)
+                            }
+                        )
+
+                        LinuxPage.QUEUE -> LinuxPlaybackQueuePage(
+                            queueTracks = playbackQueue,
+                            currentQueueIndex = queueIndex,
+                            currentTrackId = mainSnapshot.track?.id,
+                            playbackMode = playbackMode,
+                            isArabic = isArabic,
+                            accentColor = accentColor,
+                            panelColor = panelColor,
+                            onPlayTrack = ::playQueueAt,
+                            onRemoveTrack = ::removeQueueTrack,
+                            onMoveTrack = ::moveQueueTrack,
+                            onClearQueue = {
+                                playbackQueue = emptyList()
+                                queueIndex = -1
+                            },
+                            onNextTrack = { playNextTrack() },
+                            onPlaybackModeChange = { playbackMode = it }
+                        )
+
+                        LinuxPage.PLAYER -> ProPlayerPage(
+                            snapshot = mainSnapshot,
+                            masterVolume = masterVolume,
+                            queueCount = playbackQueue.size,
+                            playbackMode = playbackMode,
+                            isArabic = isArabic,
+                            accentColor = accentColor,
+                            panelColor = panelColor,
+                            hasCue = mainSnapshot.hotCues.any { it.index == 0 },
                             onPlayPause = mainEngine::togglePlayPause,
                             onStop = mainEngine::stop,
                             onSeekFraction = mainEngine::seekToFraction,
@@ -516,6 +671,21 @@ private fun DjDesktopRootApp(
                                 masterVolume = it
                                 mainEngine.setVolume(it)
                             },
+                            onPrevious = ::playPreviousTrack,
+                            onNext = { playNextTrack() },
+                            onSeekBackward = {
+                                mainEngine.seekToMs((mainSnapshot.positionMs - 10_000L).coerceAtLeast(0L))
+                            },
+                            onSeekForward = {
+                                val target = mainSnapshot.positionMs + 10_000L
+                                mainEngine.seekToMs(
+                                    if (mainSnapshot.durationMs > 0L) target.coerceAtMost(mainSnapshot.durationMs) else target
+                                )
+                            },
+                            onSetCue = ::setMainCue,
+                            onTriggerCue = ::triggerMainCue,
+                            onPlaybackModeChange = { playbackMode = it },
+                            onOpenQueue = { selectedPage = LinuxPage.QUEUE },
                             onSendToDeckA = {
                                 mainSnapshot.track?.let {
                                     loadTrackToDeck(true, it, autoPlay = false)
@@ -570,11 +740,7 @@ private fun DjDesktopRootApp(
                             accentColor = accentColor,
                             panelColor = panelColor,
                             panelRaisedColor = panelRaisedColor,
-                            onPlayTrack = { track ->
-                                mainEngine.play(track)
-                                libraryStore.recordRecentlyPlayed(track)
-                                recentlyPlayed = libraryStore.loadRecentlyPlayed()
-                            },
+                            onPlayTrack = { track -> startPlaybackQueue(listOf(track), track) },
                             onLoadDeckA = { track ->
                                 loadTrackToDeck(true, track, autoPlay = false)
                                 selectedPage = LinuxPage.DJ_STUDIO
@@ -621,7 +787,7 @@ private fun DjDesktopRootApp(
                             },
                             onPlayMoodList = { list ->
                                 list.firstOrNull()?.let { first ->
-                                    mainEngine.play(first)
+                                    startPlaybackQueue(list, first)
                                     loadTrackToDeck(true, first, autoPlay = false)
                                 }
                                 list.getOrNull(1)?.let { second ->
@@ -640,7 +806,7 @@ private fun DjDesktopRootApp(
                             accentColor = accentColor,
                             panelColor = panelColor,
                             panelRaisedColor = panelRaisedColor,
-                            onPlayTrack = { mainEngine.play(it) },
+                            onPlayTrack = { startPlaybackQueue(listOf(it), it) },
                             onStop = mainEngine::stop
                         )
 
@@ -649,7 +815,7 @@ private fun DjDesktopRootApp(
                             accentColor = accentColor,
                             panelColor = panelColor,
                             panelRaisedColor = panelRaisedColor,
-                            onPlayTrack = { mainEngine.play(it) },
+                            onPlayTrack = { startPlaybackQueue(listOf(it), it) },
                             onSendToDeckA = {
                                 loadTrackToDeck(true, it, autoPlay = false)
                                 selectedPage = LinuxPage.DJ_STUDIO
@@ -689,6 +855,10 @@ private fun DjDesktopRootApp(
                 accentColor = accentColor,
                 onPlayPause = mainEngine::togglePlayPause,
                 onStop = mainEngine::stop,
+                onPrevious = ::playPreviousTrack,
+                onNext = { playNextTrack() },
+                queueCount = playbackQueue.size,
+                onOpenQueue = { selectedPage = LinuxPage.QUEUE },
                 onVolume = {
                     masterVolume = it
                     mainEngine.setVolume(it)
@@ -953,6 +1123,8 @@ private fun ProLibraryPage(
     onImportPlaylistM3u: () -> Unit,
     onRemoveDuplicates: () -> Unit,
     onPlayMain: (DesktopTrack) -> Unit,
+    onAddToQueue: (DesktopTrack) -> Unit,
+    onAddToPlaylist: (DesktopTrack, String) -> Unit,
     onLoadDeckA: (DesktopTrack) -> Unit,
     onLoadDeckB: (DesktopTrack) -> Unit
 ) {
@@ -1061,6 +1233,7 @@ private fun ProLibraryPage(
                                 Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                var playlistMenuExpanded by remember(track.id) { mutableStateOf(false) }
                                 IconButton(onClick = { onToggleFavorite(track) }) {
                                     Icon(
                                         if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
@@ -1084,6 +1257,36 @@ private fun ProLibraryPage(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                }
+                                IconButton(onClick = { onAddToQueue(track) }) {
+                                    Icon(Icons.Filled.QueueMusic, contentDescription = if (isArabic) "إضافة إلى قائمة الانتظار" else "Add to queue")
+                                }
+                                Box {
+                                    IconButton(onClick = { playlistMenuExpanded = true }) {
+                                        Icon(Icons.Filled.PlaylistAdd, contentDescription = if (isArabic) "إضافة إلى قائمة تشغيل" else "Add to playlist")
+                                    }
+                                    DropdownMenu(
+                                        expanded = playlistMenuExpanded,
+                                        onDismissRequest = { playlistMenuExpanded = false }
+                                    ) {
+                                        if (playlists.isEmpty()) {
+                                            DropdownMenuItem(
+                                                text = { Text(if (isArabic) "أنشئ قائمة من تبويب قوائم التشغيل" else "Create a playlist in Playlists") },
+                                                onClick = { playlistMenuExpanded = false },
+                                                enabled = false
+                                            )
+                                        } else {
+                                            playlists.forEach { playlist ->
+                                                DropdownMenuItem(
+                                                    text = { Text(playlist.name) },
+                                                    onClick = {
+                                                        onAddToPlaylist(track, playlist.id)
+                                                        playlistMenuExpanded = false
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                                 Button(
                                     onClick = { onPlayMain(track) },
@@ -1116,22 +1319,51 @@ private fun ProLibraryPage(
 private fun ProPlayerPage(
     snapshot: AudioEngineSnapshot,
     masterVolume: Float,
+    queueCount: Int,
+    playbackMode: PlaybackMode,
     isArabic: Boolean,
     accentColor: Color,
     panelColor: Color,
+    hasCue: Boolean,
     onPlayPause: () -> Unit,
     onStop: () -> Unit,
     onSeekFraction: (Float) -> Unit,
     onVolumeChange: (Float) -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onSeekBackward: () -> Unit,
+    onSeekForward: () -> Unit,
+    onSetCue: () -> Unit,
+    onTriggerCue: () -> Unit,
+    onPlaybackModeChange: (PlaybackMode) -> Unit,
+    onOpenQueue: () -> Unit,
     onSendToDeckA: () -> Unit,
     onSendToDeckB: () -> Unit
 ) {
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text(
-            if (isArabic) "المشغل الرئيسي الاحترافي" else "Master Audio Player & Visualizer",
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Black
-        )
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text(
+                    if (isArabic) "المشغل الرئيسي الاحترافي" else "Master Audio Player & Visualizer",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Text(
+                    if (isArabic) "تحكم كامل في الانتقال، الكيو، وقائمة التشغيل"
+                    else "Full transport, cue and playlist controls",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp
+                )
+            }
+            OutlinedButton(onClick = onOpenQueue) {
+                Icon(Icons.Filled.QueueMusic, null, modifier = Modifier.size(17.dp))
+                Text(if (isArabic) "قائمة الانتظار ($queueCount)" else "Queue ($queueCount)")
+            }
+        }
         Surface(color = panelColor, shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1151,7 +1383,7 @@ private fun ProPlayerPage(
                             maxLines = 1
                         )
                         Text(
-                            snapshot.track?.let { "${it.artist} • ${it.category} • ${it.mood} • ${snapshot.effectiveBpm} BPM (${snapshot.camelotKey})" }
+                            snapshot.track?.let { "\${it.artist} • \${it.category} • \${it.mood} • \${snapshot.effectiveBpm} BPM (\${snapshot.camelotKey})" }
                                 ?: if (isArabic) "اختر أغنية من المكتبة أو الأونلاين" else "Select a track from Library or Online Music",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 13.sp
@@ -1160,17 +1392,23 @@ private fun ProPlayerPage(
                     }
                 }
 
-                Slider(
-                    value = snapshot.progress,
-                    onValueChange = onSeekFraction,
-                    enabled = snapshot.durationMs > 0
-                )
+                Slider(value = snapshot.progress, onValueChange = onSeekFraction, enabled = snapshot.durationMs > 0)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(formatClock(snapshot.positionMs), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(formatClock(snapshot.durationMs), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(onClick = onPrevious, enabled = snapshot.track != null || queueCount > 0) {
+                        Icon(Icons.Filled.SkipPrevious, contentDescription = if (isArabic) "السابق" else "Previous")
+                    }
+                    OutlinedButton(onClick = onSeekBackward, enabled = snapshot.track != null) {
+                        Icon(Icons.Filled.Replay10, null)
+                        Text(if (isArabic) "10 ث" else "10s")
+                    }
                     Button(onClick = onPlayPause, enabled = snapshot.track != null) {
                         Icon(if (snapshot.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, null)
                         Spacer(Modifier.width(6.dp))
@@ -1178,15 +1416,49 @@ private fun ProPlayerPage(
                     }
                     OutlinedButton(onClick = onStop, enabled = snapshot.track != null) {
                         Icon(Icons.Filled.Stop, null)
-                        Spacer(Modifier.width(6.dp))
                         Text(if (isArabic) "إيقاف" else "Stop")
+                    }
+                    OutlinedButton(onClick = onSeekForward, enabled = snapshot.track != null) {
+                        Text(if (isArabic) "10 ث" else "10s")
+                        Icon(Icons.Filled.Forward10, null)
+                    }
+                    IconButton(onClick = onNext, enabled = snapshot.track != null || queueCount > 0) {
+                        Icon(Icons.Filled.SkipNext, contentDescription = if (isArabic) "التالي" else "Next")
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(onClick = onSetCue, enabled = snapshot.track != null) {
+                        Text(if (isArabic) "تعيين CUE" else "Set CUE")
+                    }
+                    OutlinedButton(onClick = onTriggerCue, enabled = hasCue) {
+                        Text(if (isArabic) "رجوع إلى CUE" else "Return to CUE")
                     }
                     OutlinedButton(onClick = onSendToDeckA, enabled = snapshot.track != null) { Text("→ Deck A") }
                     OutlinedButton(onClick = onSendToDeckB, enabled = snapshot.track != null) { Text("→ Deck B") }
                     Spacer(Modifier.weight(1f))
                     Icon(Icons.Filled.VolumeUp, null)
-                    Slider(value = masterVolume, onValueChange = onVolumeChange, modifier = Modifier.width(160.dp))
+                    Slider(value = masterVolume, onValueChange = onVolumeChange, modifier = Modifier.width(140.dp))
                 }
+            }
+        }
+        Surface(color = panelColor, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(if (isArabic) "نظام التشغيل" else "Playback Mode", fontWeight = FontWeight.Bold)
+                PlaybackModeSelector(playbackMode, isArabic, onPlaybackModeChange)
+                Text(
+                    when (playbackMode) {
+                        PlaybackMode.ORDER -> if (isArabic) "يشغّل الأغاني حسب ترتيب قائمة الانتظار." else "Plays tracks in queue order."
+                        PlaybackMode.SHUFFLE -> if (isArabic) "يختار أغنية مختلفة عشوائياً من قائمة الانتظار." else "Chooses a different random track from the queue."
+                        PlaybackMode.REPEAT_ONE -> if (isArabic) "يعيد الأغنية الحالية تلقائياً." else "Repeats the current track."
+                        PlaybackMode.REPEAT_ALL -> if (isArabic) "يعيد القائمة من أولها بعد آخر أغنية." else "Restarts the queue after the last track."
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp
+                )
             }
         }
     }
@@ -1259,6 +1531,10 @@ private fun BottomPlayerDock(
     accentColor: Color,
     onPlayPause: () -> Unit,
     onStop: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    queueCount: Int,
+    onOpenQueue: () -> Unit,
     onVolume: (Float) -> Unit,
     onOpenPlayer: () -> Unit,
     onOpenDjStudio: () -> Unit
@@ -1325,10 +1601,13 @@ private fun BottomPlayerDock(
 
             Spacer(Modifier.weight(1f))
 
+            IconButton(onClick = onPrevious) { Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous", tint = Color.White) }
             IconButton(onClick = onStop) { Icon(Icons.Filled.Stop, null, tint = Color.White) }
             FilledIconButton(onClick = onPlayPause, enabled = mainSnapshot.track != null) {
                 Icon(if (mainSnapshot.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, null)
             }
+            IconButton(onClick = onNext) { Icon(Icons.Filled.SkipNext, contentDescription = "Next", tint = Color.White) }
+            TextButton(onClick = onOpenQueue) { Text("Q $queueCount", color = accentColor, fontSize = 10.sp) }
             Spacer(Modifier.width(10.dp))
             Icon(Icons.Filled.VolumeUp, null, tint = Color(0xFFA0ACBE))
             Slider(value = volume, onValueChange = onVolume, modifier = Modifier.width(120.dp))

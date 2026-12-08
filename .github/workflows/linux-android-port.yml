@@ -200,6 +200,9 @@ jobs:
             ### DJ Desktop Studio – Independent Linux Release (v${{ steps.linux_meta.outputs.rel_ver }})
             - Real-time 10-band Graphical Equalizer & 8 DSP effects (Reverb, Flanger, Echo/Delay, Chorus, Phaser, Distortion, Resonant LPF/HPF, Sub-Bass & Stereo Width).
             - Dual-Deck Pro DJ Studio with animated waveforms, BPM/Camelot key detection, Beat Sync, Hot Cues, Loops, 8-Pad Sampler, Live WAV Mix Recording, and Smart Auto-DJ.
+            - Main Player: Previous/Next, 10-second seek controls, persistent CUE marker, and automatic queue advancement.
+            - Playlists & Queue: create, play, reorder, queue, and add tracks to saved playlists; import/export M3U8.
+            - Playback modes: Sequential, Shuffle, Repeat One, and Repeat All.
             - Unified Continuous Online Music Hub & 100% Free Local AI Mood System.
             - Native Linux Auto-Updater with SHA-256 verification.
 
