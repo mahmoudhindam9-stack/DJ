@@ -651,7 +651,7 @@ private fun DjDesktopRootApp(
                                 playbackQueue = emptyList()
                                 queueIndex = -1
                             },
-                            onNextTrack = ::playNextTrack,
+                            onNextTrack = { playNextTrack() }
                             onPlaybackModeChange = { playbackMode = it }
                         )
 
@@ -672,7 +672,7 @@ private fun DjDesktopRootApp(
                                 mainEngine.setVolume(it)
                             },
                             onPrevious = ::playPreviousTrack,
-                            onNext = ::playNextTrack,
+                            onNext = { playNextTrack() },
                             onSeekBackward = {
                                 mainEngine.seekToMs((mainSnapshot.positionMs - 10_000L).coerceAtLeast(0L))
                             },
@@ -856,7 +856,7 @@ private fun DjDesktopRootApp(
                 onPlayPause = mainEngine::togglePlayPause,
                 onStop = mainEngine::stop,
                 onPrevious = ::playPreviousTrack,
-                onNext = ::playNextTrack,
+                onNext = { playNextTrack() },
                 queueCount = playbackQueue.size,
                 onOpenQueue = { selectedPage = LinuxPage.QUEUE },
                 onVolume = {
