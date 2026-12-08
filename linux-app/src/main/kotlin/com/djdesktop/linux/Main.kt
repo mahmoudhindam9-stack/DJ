@@ -175,6 +175,15 @@ fun main() = application {
                         prefsState = transform(prefsState)
                         libraryStore.saveAppPreferences(prefsState)
                         windowState.placement = if (prefsState.fullScreenMode) WindowPlacement.Fullscreen else WindowPlacement.Floating
+                    },
+                    onRestartApp = {
+                        runCatching {
+                            ProcessBuilder(
+                                "sh", "-c",
+                                "sleep 1; nohup /usr/local/bin/dj-desktop-android-port >/dev/null 2>&1 &"
+                            ).start()
+                        }
+                        exitApplication()
                     }
                 )
             }
@@ -194,7 +203,8 @@ private fun DjDesktopRootApp(
     prefsState: AppPreferencesState,
     crossfader: Float,
     onCrossfaderChange: (Float) -> Unit,
-    onUpdatePrefs: ((AppPreferencesState) -> AppPreferencesState) -> Unit
+    onUpdatePrefs: ((AppPreferencesState) -> AppPreferencesState) -> Unit,
+    onRestartApp: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val mainSnapshot by mainEngine.state.collectAsState()
@@ -447,7 +457,8 @@ private fun DjDesktopRootApp(
 
             // Update Available Notification Banner (if a new Linux release was detected)
             if (updaterState.phase == LinuxUpdaterPhase.UPDATE_AVAILABLE ||
-                updaterState.phase == LinuxUpdaterPhase.READY_TO_INSTALL
+                updaterState.phase == LinuxUpdaterPhase.READY_TO_INSTALL ||
+                updaterState.restartRequired
             ) {
                 Surface(
                     color = accentColor.copy(alpha = 0.16f),
@@ -470,19 +481,19 @@ private fun DjDesktopRootApp(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
-                                    if (updaterState.phase == LinuxUpdaterPhase.READY_TO_INSTALL) {
-                                        autoUpdater.installVerifiedUpdate()
-                                    } else {
-                                        autoUpdater.downloadAvailableUpdate()
+                                    when {
+                                        updaterState.restartRequired -> onRestartApp()
+                                        updaterState.phase == LinuxUpdaterPhase.READY_TO_INSTALL -> autoUpdater.installVerifiedUpdate()
+                                        else -> autoUpdater.downloadAvailableUpdate()
                                     }
                                 },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    if (updaterState.phase == LinuxUpdaterPhase.READY_TO_INSTALL) {
-                                        if (isArabic) "تثبيت التحديث الآن" else "Install Verified Update"
-                                    } else {
-                                        if (isArabic) "تنزيل التحديث" else "Download Update"
+                                    when {
+                                        updaterState.restartRequired -> if (isArabic) "إعادة تشغيل التطبيق" else "Restart App"
+                                        updaterState.phase == LinuxUpdaterPhase.READY_TO_INSTALL -> if (isArabic) "تثبيت التحديث الآن" else "Install Verified Update"
+                                        else -> if (isArabic) "تنزيل التحديث" else "Download Update"
                                     },
                                     fontSize = 11.sp
                                 )
@@ -806,7 +817,26 @@ private fun DjDesktopRootApp(
                             accentColor = accentColor,
                             panelColor = panelColor,
                             panelRaisedColor = panelRaisedColor,
-                            onPlayTrack = { startPlaybackQueue(listOf(it), it) },
+                            activeTrack = mainSnapshot.track,
+                            playerStatus = mainSnapshot.status,
+                            isPlaying = mainSnapshot.isPlaying,
+                            queueCount = playbackQueue.size,
+                            onPlayStation = { station, radioQueue ->
+                                val queueWithResolvedStation = radioQueue.map { queued ->
+                                    if (queued.id == station.id) station else queued
+                                }
+                                startPlaybackQueue(queueWithResolvedStation, station)
+                            },
+                            onAddToQueue = ::addToQueue,
+                            onLoadDeckA = { track ->
+                                loadTrackToDeck(true, track, autoPlay = false)
+                                selectedPage = LinuxPage.DJ_STUDIO
+                            },
+                            onLoadDeckB = { track ->
+                                loadTrackToDeck(false, track, autoPlay = false)
+                                selectedPage = LinuxPage.DJ_STUDIO
+                            },
+                            onOpenQueue = { selectedPage = LinuxPage.QUEUE },
                             onStop = mainEngine::stop
                         )
 
@@ -839,7 +869,8 @@ private fun DjDesktopRootApp(
                                 favorites = emptySet()
                                 libraryStore.clear()
                             },
-                            onBackupRestored = { restored -> tracks = restored }
+                            onBackupRestored = { restored -> tracks = restored },
+                            onRestartApp = onRestartApp
                         )
                     }
                 }
