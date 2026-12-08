@@ -626,7 +626,7 @@ class LinuxAutoUpdater(
                     )
                 }
             } else {
-                val command = "sudo apt-get install -y --allow-downgrades \\"${pkgFile.absolutePath}\\""
+                val command = "sudo apt-get install -y --allow-downgrades \"${pkgFile.absolutePath}\"
                 _state.value = _state.value.copy(
                     phase = LinuxUpdaterPhase.READY_TO_INSTALL,
                     history = loadUpdateHistory(),
