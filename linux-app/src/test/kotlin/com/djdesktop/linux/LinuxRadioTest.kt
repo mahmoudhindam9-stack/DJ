@@ -127,4 +127,20 @@ class LinuxRadioTest {
         assertFalse(usesRadioSpecificHttpTransport(onlineMusic))
     }
 
+
+    @Test
+    fun ignoresHlsAndKnownUnsupportedRadioCodecs() {
+        val json = """
+            [
+              {"stationuuid":"mp3-ok","name":"MP3 station","url_resolved":"https://stream.example.test/live.mp3","codec":"MP3","bitrate":128,"hls":false,"countrycode":"SS"},
+              {"stationuuid":"aac-no","name":"AAC station","url_resolved":"https://stream.example.test/live.aac","codec":"AAC","hls":false,"countrycode":"SS"},
+              {"stationuuid":"hls-no","name":"HLS station","url_resolved":"https://stream.example.test/index.m3u8","codec":"MP3","hls":true,"countrycode":"SS"}
+            ]
+        """.trimIndent()
+
+        val stations = RadioBrowserRepository.parseStationsJson(json)
+        assertEquals(1, stations.size)
+        assertEquals("mp3-ok", stations.single().id)
+    }
+
 }
