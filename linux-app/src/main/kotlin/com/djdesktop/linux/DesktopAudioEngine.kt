@@ -23,13 +23,10 @@ import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioInputStream
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
-import javax.sound.sampled.FloatControl
-import javax.sound.sampled.Mixer
 import javax.sound.sampled.SourceDataLine
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -107,8 +104,9 @@ class DesktopAudioEngine(
     }
 
     fun setCrossfaderMultiplier(multiplier: Float) {
+        // Crossfader gain is applied in the PCM path only. Applying it to the
+        // SourceDataLine as well would attenuate the signal twice.
         crossfaderGain = multiplier.coerceIn(0f, 1f)
-        applyHardwareGain(activeLine)
     }
 
     fun setPitchFactor(factor: Float) {
@@ -349,8 +347,9 @@ class DesktopAudioEngine(
     }
 
     fun setVolume(volume: Float) {
+        // Master volume is applied once to PCM samples in processAndResampleBuffer.
+        // Avoid applying the same gain again through the output mixer control.
         masterGain = volume.coerceIn(0f, 1f)
-        applyHardwareGain(activeLine)
         _state.value = _state.value.copy(volume = masterGain)
     }
 
@@ -480,7 +479,8 @@ class DesktopAudioEngine(
             val format = pcmStream.format
             val line = openOutputLine(format, preferredOutputMixer)
             activeLine = line
-            applyHardwareGain(line)
+            // Keep output gain in the PCM path only; do not also change the
+            // operating-system mixer gain on SourceDataLine.
             line.start()
 
             val cueLine = if (cuePflActive && preferredCueMixer.isNotBlank()) {
@@ -563,12 +563,13 @@ class DesktopAudioEngine(
                 }
                 val outLen = processedOutputLength
 
-                // Write to master output line
-                line.write(processedBytes, 0, outLen)
+                // Write every output byte. SourceDataLine.write may return a
+                // partial count, so a single call can silently drop audio data.
+                writeFully(line, processedBytes, outLen)
 
                 // Write to headphone cue line if active
-                if (cuePflActive) {
-                    cueLine?.write(processedBytes, 0, outLen)
+                if (cuePflActive && cueLine != null) {
+                    writeFully(cueLine, processedBytes, outLen)
                 }
 
                 // Write to WAV mix recorder if active
@@ -797,13 +798,18 @@ class DesktopAudioEngine(
         return 0L
     }
 
-    private fun applyHardwareGain(line: SourceDataLine?) {
-        val targetLine = line ?: return
-        if (!targetLine.isControlSupported(FloatControl.Type.MASTER_GAIN)) return
-        val control = targetLine.getControl(FloatControl.Type.MASTER_GAIN) as FloatControl
-        val linear = (masterGain * crossfaderGain).coerceIn(0.0001f, 1f)
-        val decibels = (20.0 * ln(linear.toDouble()) / ln(10.0)).toFloat()
-        control.value = decibels.coerceIn(control.minimum, control.maximum)
+    private suspend fun writeFully(line: SourceDataLine, bytes: ByteArray, length: Int) {
+        var offset = 0
+        while (offset < length && currentCoroutineContext().isActive) {
+            if (!line.isOpen) return
+            val written = line.write(bytes, offset, length - offset)
+            if (written > 0) {
+                offset += written
+            } else {
+                // Do not spin if the audio line temporarily cannot accept data.
+                delay(1)
+            }
+        }
     }
 
     companion object {
