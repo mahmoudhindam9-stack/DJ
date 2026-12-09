@@ -122,9 +122,9 @@ jobs:
                           raise SystemExit(f"Could not add Debian compatibility alternative for {legacy}")
 
               # FFmpeg is optional (used for extra radio codecs), not a hard install recommendation.
-              ctrl_text = re.sub(r"(?m)^Recommends:.*\\n", "", ctrl_text)
+              ctrl_text = re.sub(r"(?m)^Recommends:.*\n", "", ctrl_text)
               if not re.search(r"(?m)^Suggests:", ctrl_text):
-                  ctrl_text = ctrl_text.rstrip() + "\\nSuggests: ffmpeg\\n"
+                  ctrl_text = ctrl_text.rstrip() + "\nSuggests: ffmpeg\n"
               control.write_text(ctrl_text)
 
           def insert_before_exit(script: Path, lines_to_add: list[str], marker_text: str) -> None:
@@ -171,8 +171,8 @@ jobs:
           rm -rf "$PACKAGE_ROOT"
           dpkg-deb --info "$DEB"
           DEPENDS="$(dpkg-deb -f "$DEB" Depends)"
-          grep -Eq 'libasound2 \\| libasound2t64' <<< "$DEPENDS" || { echo "Missing libasound2 compatibility alternative: $DEPENDS"; exit 1; }
-          grep -Eq 'libpng16-16 \\| libpng16-16t64' <<< "$DEPENDS" || { echo "Missing libpng16 compatibility alternative: $DEPENDS"; exit 1; }
+          grep -Eq 'libasound2 \| libasound2t64' <<< "$DEPENDS" || { echo "Missing libasound2 compatibility alternative: $DEPENDS"; exit 1; }
+          grep -Eq 'libpng16-16 \| libpng16-16t64' <<< "$DEPENDS" || { echo "Missing libpng16 compatibility alternative: $DEPENDS"; exit 1; }
           for MAINTAINER_SCRIPT in preinst postinst prerm postrm; do
             SCRIPT_PATH="$PACKAGE_ROOT/DEBIAN/$MAINTAINER_SCRIPT"
             if [ -f "$SCRIPT_PATH" ]; then
