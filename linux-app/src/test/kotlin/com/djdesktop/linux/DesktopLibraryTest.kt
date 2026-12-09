@@ -227,4 +227,38 @@ class DesktopLibraryTest {
         val androidOnlyJson = sampleReleasesJson.substringBefore("android-linux-v4.2.5") + "]"
         assertNull(LinuxAutoUpdater.parseLatestLinuxReleaseFromJson(androidOnlyJson, LinuxUpdateChannel.STABLE, "amd64"))
     }
+
+    @Test
+    fun `deck DSP leaves peak limiting to the master stage`() {
+        DesktopEqualizerState.applyPreset("Flat")
+        DesktopEqualizerState.updateFx(DspTarget.DECK_A) { DspEffectParameters() }
+        DesktopEqualizerState.updateFx(DspTarget.MASTER) { DspEffectParameters() }
+        try {
+            val deck = RealTimeStereoDspChain(
+                sampleRate = 44100f,
+                target = DspTarget.DECK_A,
+                applyGraphicEq = true,
+                applyOutputLimiter = false
+            )
+            val frame = floatArrayOf(0.95f, 0.95f)
+            deck.processStereoFrame(frame)
+            assertEquals(0.95f, frame[0], 0.001f)
+            assertEquals(0.95f, frame[1], 0.001f)
+
+            val master = RealTimeStereoDspChain(
+                sampleRate = 44100f,
+                target = DspTarget.MASTER,
+                applyGraphicEq = false,
+                applyOutputLimiter = true
+            )
+            master.processStereoFrame(frame)
+            assertTrue("Master stage should apply the single enabled limiter", frame[0] < 0.95f)
+            assertTrue(frame[0] <= 0.985f && frame[1] <= 0.985f)
+        } finally {
+            DesktopEqualizerState.applyPreset("Flat")
+            DesktopEqualizerState.updateFx(DspTarget.DECK_A) { DspEffectParameters() }
+            DesktopEqualizerState.updateFx(DspTarget.MASTER) { DspEffectParameters() }
+        }
+    }
+
 }
