@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import java.io.BufferedInputStream
 import java.io.FilterInputStream
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URI
@@ -730,63 +731,79 @@ class DesktopAudioEngine(
 
     private fun openPcmStream(track: DesktopTrack): AudioInputStream {
         val urlOrPath = track.effectiveStreamUrl
-        val isRemote = track.isRemote ||
-            urlOrPath.startsWith("http://", true) ||
-            urlOrPath.startsWith("https://", true)
+        val isRemote = track.isRemote || urlOrPath.startsWith("http://", true) || urlOrPath.startsWith("https://", true)
 
-        // Keep the long-standing Java Sound URL decoder for normal online music.
-        // The explicit ICY/HTTP transport is needed only for live radio stations.
-        val sourceStream = when {
-            usesRadioSpecificHttpTransport(track) && isRemote -> {
-                val connection = (URI.create(urlOrPath).toURL().openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15_000
-                    readTimeout = 0
-                    instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "DJ-Linux-Radio/4.1.2")
-                    setRequestProperty("Icy-MetaData", "0")
-                    setRequestProperty("Accept", "audio/mpeg,audio/aac,audio/ogg,audio/*,*/*")
+        val sourceStream = if (isRemote) {
+            val connection = (URI.create(urlOrPath).toURL().openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = if (usesRadioSpecificHttpTransport(track)) 0 else 30_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "DJ-Linux/4.1.4 (Java Sound)")
+                setRequestProperty("Accept", "audio/mpeg,audio/ogg,audio/flac,audio/wav,audio/*,*/*")
+                setRequestProperty("Accept-Encoding", "identity")
+                when {
+                    usesRadioSpecificHttpTransport(track) -> {
+                        setRequestProperty("Icy-MetaData", "0")
+                        setRequestProperty("Referer", "https://www.radio-browser.info/")
+                    }
+                    track.sourceType == "ALBUMATY" -> setRequestProperty("Referer", "https://www.albumaty.com/")
+                    track.sourceType == "HIBA" -> setRequestProperty("Referer", "https://www.hibamusic.com/")
+                    track.sourceType == "AUDIUS" -> setRequestProperty("Referer", "https://audius.co/")
+                    track.sourceType == "QURAN" -> setRequestProperty("Referer", "https://mp3quran.net/")
                 }
-                val remoteInput = try {
-                    BufferedInputStream(connection.getInputStream(), 64 * 1024)
-                } catch (error: Exception) {
-                    connection.disconnect()
-                    throw error
-                }
-                val decoded = try {
-                    AudioSystem.getAudioInputStream(remoteInput)
-                } catch (error: Exception) {
-                    runCatching { remoteInput.close() }
-                    connection.disconnect()
-                    throw error
-                }
-                val closingStream = object : FilterInputStream(decoded) {
-                    override fun close() {
-                        try {
-                            super.close()
-                        } finally {
-                            connection.disconnect()
-                        }
+            }
+            val code = try {
+                connection.responseCode
+            } catch (error: Exception) {
+                connection.disconnect()
+                throw IOException("Could not connect to audio source: ${error.message ?: error.javaClass.simpleName}", error)
+            }
+            if (code !in 200..299) {
+                val detail = runCatching { connection.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
+                connection.disconnect()
+                throw IOException("Audio source returned HTTP $code${if (detail.isBlank()) "" else ": ${detail.take(160)}"}")
+            }
+            val remoteInput = BufferedInputStream(connection.inputStream, 64 * 1024)
+            val decoded = try {
+                AudioSystem.getAudioInputStream(remoteInput)
+            } catch (error: Exception) {
+                runCatching { remoteInput.close() }
+                connection.disconnect()
+                throw IOException("Unsupported or invalid audio stream: ${error.message ?: error.javaClass.simpleName}", error)
+            }
+            val closingStream = object : FilterInputStream(decoded) {
+                override fun close() {
+                    try {
+                        super.close()
+                    } finally {
+                        connection.disconnect()
                     }
                 }
-                AudioInputStream(closingStream, decoded.format, decoded.frameLength)
             }
-            isRemote -> AudioSystem.getAudioInputStream(URI.create(urlOrPath).toURL())
-            else -> AudioSystem.getAudioInputStream(File(urlOrPath))
+            AudioInputStream(closingStream, decoded.format, decoded.frameLength)
+        } else {
+            AudioSystem.getAudioInputStream(File(urlOrPath))
         }
 
-        val base = sourceStream.format
-        val channels = base.channels.takeIf { it in 1..2 } ?: 2
-        val sampleRate = base.sampleRate.takeIf { it > 0 } ?: 44_100f
-        val pcmFormat = AudioFormat(
-            AudioFormat.Encoding.PCM_SIGNED,
-            sampleRate,
-            16,
-            channels,
-            channels * 2,
-            sampleRate,
-            false
-        )
-        return AudioSystem.getAudioInputStream(pcmFormat, sourceStream)
+        try {
+            val base = sourceStream.format
+            val channels = base.channels.takeIf { it in 1..2 } ?: 2
+            val sampleRate = base.sampleRate.takeIf { it > 0 } ?: 44_100f
+            val pcmFormat = AudioFormat(
+                AudioFormat.Encoding.PCM_SIGNED,
+                sampleRate,
+                16,
+                channels,
+                channels * 2,
+                sampleRate,
+                false
+            )
+            return AudioSystem.getAudioInputStream(pcmFormat, sourceStream)
+        } catch (error: Exception) {
+            runCatching { sourceStream.close() }
+            throw error
+        }
     }
 
     private fun estimateDurationMs(track: DesktopTrack, stream: AudioInputStream, format: AudioFormat): Long {
