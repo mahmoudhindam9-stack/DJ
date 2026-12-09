@@ -274,4 +274,97 @@ class DesktopLibraryTest {
         assertTrue(tracks.single().streamUrl.contains("/v1/tracks/track-123/stream"))
     }
 
+    @Test
+    fun `frame-aligned PCM reader preserves every byte across fragmented partial reads`() {
+        val original = ByteArray(256) { i -> (i and 0xFF).toByte() }
+        // Fragmented InputStream returning awkward non-4-byte chunk sizes (1, 3, 5, 7, 2...)
+        val chunkSizes = intArrayOf(1, 2, 3, 5, 7, 11, 1, 6, 9, 13)
+        var cursor = 0
+        var chunkIdx = 0
+        val fragmentedStream = object : java.io.InputStream() {
+            override fun read(): Int = if (cursor < original.size) original[cursor++].toInt() and 0xFF else -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (cursor >= original.size) return -1
+                val wanted = chunkSizes[chunkIdx++ % chunkSizes.size]
+                val count = minOf(wanted, len, original.size - cursor)
+                System.arraycopy(original, cursor, b, off, count)
+                cursor += count
+                return count
+            }
+        }
+
+        val frameSize = 4
+        val readBuf = ByteArray(32)
+        val leftoverBuf = ByteArray(frameSize)
+        var leftoverCount = 0
+        val reconstructed = java.io.ByteArrayOutputStream()
+
+        while (true) {
+            val res = readFrameAlignedChunk(fragmentedStream, readBuf, leftoverBuf, leftoverCount, frameSize)
+            if (res.eof && res.validBytes <= 0) break
+            assertEquals("Output chunk must always be a multiple of frameSize", 0, res.validBytes % frameSize)
+            if (res.validBytes > 0) {
+                reconstructed.write(readBuf, 0, res.validBytes)
+            }
+            leftoverCount = res.nextLeftoverCount
+        }
+
+        assertEquals(original.toList(), reconstructed.toByteArray().toList())
+    }
+
+    @Test
+    fun `DSP chain reports flat bypass when EQ and FX are neutral and disables bypass when active`() {
+        DesktopEqualizerState.applyPreset("Flat")
+        DesktopEqualizerState.updateFx(DspTarget.MASTER) { DspEffectParameters() }
+        try {
+            val chain = RealTimeStereoDspChain(44100f, DspTarget.MASTER, applyGraphicEq = true)
+            assertTrue("Expected flat bypass when EQ and FX are neutral", chain.prepareBuffer())
+
+            DesktopEqualizerState.setBand(0, 6f)
+            assertFalse("Expected DSP active when EQ band is boosted", chain.prepareBuffer())
+
+            DesktopEqualizerState.applyPreset("Flat")
+            assertTrue("Expected flat bypass again after resetting to Flat", chain.prepareBuffer())
+        } finally {
+            DesktopEqualizerState.applyPreset("Flat")
+            DesktopEqualizerState.updateFx(DspTarget.MASTER) { DspEffectParameters() }
+        }
+    }
+
+    @Test
+    fun `user-space self-updater atomically switches current and previous launcher symlinks`() {
+        val tempRoot = Files.createTempDirectory("dj-updater-stage-test").toFile()
+        try {
+            val updater = LinuxAutoUpdater(initialCurrentVersion = "4.1.4.0")
+
+            val extractV1 = tempRoot.resolve("releases/v4.1.5.10")
+            val binV1 = extractV1.resolve("opt/dj-desktop-android-port/bin/dj-desktop-android-port").apply {
+                parentFile.mkdirs()
+                writeText("#!/bin/sh\necho v1\n")
+            }
+            val stagedV1 = updater.stageExtractedAppDirectory(extractV1, "4.1.5.10", tempRoot)
+            assertNotNull(stagedV1)
+            assertTrue(stagedV1!!.canExecute())
+            assertEquals(
+                binV1.canonicalFile,
+                LinuxAutoUpdater.resolveActiveLauncherExecutable(tempRoot)?.canonicalFile
+            )
+
+            val extractV2 = tempRoot.resolve("releases/v4.1.5.11")
+            val binV2 = extractV2.resolve("opt/dj-desktop-android-port/bin/dj-desktop-android-port").apply {
+                parentFile.mkdirs()
+                writeText("#!/bin/sh\necho v2\n")
+            }
+            val stagedV2 = updater.stageExtractedAppDirectory(extractV2, "4.1.5.11", tempRoot)
+            assertNotNull(stagedV2)
+            assertEquals(
+                binV2.canonicalFile,
+                LinuxAutoUpdater.resolveActiveLauncherExecutable(tempRoot)?.canonicalFile
+            )
+            assertTrue(Files.isSymbolicLink(tempRoot.resolve("previous").toPath()))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
 }

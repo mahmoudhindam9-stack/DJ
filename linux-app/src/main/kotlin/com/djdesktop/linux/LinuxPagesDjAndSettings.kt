@@ -1143,7 +1143,7 @@ fun SettingsAndUpdaterPage(
                                 checked = updaterState.autoCheckEnabled,
                                 onCheckedChange = { updater.setAutoCheck(it) }
                             )
-                            Text(if (isArabic) "فحص تلقائي عند التشغيل وكل 6 ساعات" else "Auto-check on startup & every 6h", fontSize = 11.sp)
+                            Text(if (isArabic) "فحص تلقائي عند التشغيل وكل 30 دقيقة" else "Auto-check on startup & every 30m", fontSize = 11.sp)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
@@ -1158,7 +1158,7 @@ fun SettingsAndUpdaterPage(
                                 onCheckedChange = { updater.setAutoInstall(it) }
                             )
                             Text(
-                                if (isArabic) "تثبيت تلقائي بعد التحقق من سلامة الملف" else "Auto-install after SHA-256 verification",
+                                if (isArabic) "تثبيت وإعادة تشغيل تلقائياً بعد التحقق" else "Auto-install & restart after SHA-256 verification",
                                 fontSize = 11.sp
                             )
                         }
@@ -1248,9 +1248,9 @@ fun SettingsAndUpdaterPage(
                         fontSize = 11.sp
                     )
                     Slider(
-                        value = prefsState.audioBufferMs.toFloat(),
-                        onValueChange = { v -> onUpdatePreferences { it.copy(audioBufferMs = v.toInt().coerceIn(20, 200)) } },
-                        valueRange = 20f..200f,
+                        value = prefsState.audioBufferMs.toFloat().coerceIn(80f, 350f),
+                        onValueChange = { v -> onUpdatePreferences { it.copy(audioBufferMs = v.toInt().coerceIn(80, 350)) } },
+                        valueRange = 80f..350f,
                         modifier = Modifier.width(220.dp)
                     )
                 }

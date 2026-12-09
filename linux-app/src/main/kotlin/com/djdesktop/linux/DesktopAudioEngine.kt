@@ -15,11 +15,15 @@ import java.io.BufferedInputStream
 import java.io.FilterInputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioInputStream
 import javax.sound.sampled.AudioSystem
@@ -68,6 +72,7 @@ class DesktopAudioEngine(
     private val _state = MutableStateFlow(AudioEngineSnapshot())
     val state: StateFlow<AudioEngineSnapshot> = _state
 
+    private val playbackSessionCounter = AtomicLong(0L)
     private var playbackJob: Job? = null
     private var analysisJob: Job? = null
     private var activeLine: SourceDataLine? = null
@@ -96,12 +101,12 @@ class DesktopAudioEngine(
     private var cuePflActive: Boolean = false
 
     @Volatile
-    private var bufferLatencyMs: Int = 60
+    private var bufferLatencyMs: Int = 180
 
-    fun setOutputDevices(masterDevice: String, cueDevice: String, bufferMs: Int = 60) {
+    fun setOutputDevices(masterDevice: String, cueDevice: String, bufferMs: Int = 180) {
         preferredOutputMixer = masterDevice
         preferredCueMixer = cueDevice
-        bufferLatencyMs = bufferMs.coerceIn(20, 250)
+        bufferLatencyMs = bufferMs.coerceIn(80, 350)
     }
 
     fun setCrossfaderMultiplier(multiplier: Float) {
@@ -188,16 +193,19 @@ class DesktopAudioEngine(
             analyzeTrackInBackground(track)
         }
 
+        val sessionId = playbackSessionCounter.incrementAndGet()
         playbackJob = scope.launch {
             runCatching {
-                streamTrack(track, startPositionMs.coerceAtLeast(0L))
+                streamTrack(track, startPositionMs.coerceAtLeast(0L), sessionId)
             }.onFailure { error ->
-                _state.value = _state.value.copy(
-                    isPlaying = false,
-                    vuLeft = 0f,
-                    vuRight = 0f,
-                    status = "Audio error: ${error.message ?: error::class.simpleName}"
-                )
+                if (playbackSessionCounter.get() == sessionId) {
+                    _state.value = _state.value.copy(
+                        isPlaying = false,
+                        vuLeft = 0f,
+                        vuRight = 0f,
+                        status = "Audio error: ${error.message ?: error::class.simpleName}"
+                    )
+                }
             }
         }
     }
@@ -330,6 +338,7 @@ class DesktopAudioEngine(
     }
 
     private fun stopPlaybackOnly() {
+        playbackSessionCounter.incrementAndGet()
         paused = false
         playbackJob?.cancel()
         playbackJob = null
@@ -475,10 +484,15 @@ class DesktopAudioEngine(
         return bestBpm
     }
 
-    private suspend fun streamTrack(track: DesktopTrack, startPositionMs: Long) {
+    private suspend fun streamTrack(track: DesktopTrack, startPositionMs: Long, sessionId: Long) {
         openPcmStream(track).use { pcmStream ->
+            if (playbackSessionCounter.get() != sessionId) return
             val format = pcmStream.format
             val line = openOutputLine(format, preferredOutputMixer)
+            if (playbackSessionCounter.get() != sessionId) {
+                runCatching { line.close() }
+                return
+            }
             activeLine = line
             // Keep output gain in the PCM path only; do not also change the
             // operating-system mixer gain on SourceDataLine.
@@ -493,13 +507,19 @@ class DesktopAudioEngine(
                 }.getOrNull()
             } else null
 
+            val frameSize = format.frameSize.coerceAtLeast(format.channels.coerceIn(1, 2) * 2)
             val durationMs = estimateDurationMs(track, pcmStream, format)
-            val bytesPerSecond = (format.sampleRate * format.frameSize).toLong().coerceAtLeast(1L)
+            val bytesPerSecond = (format.sampleRate * frameSize).toLong().coerceAtLeast(1L)
 
-            if (startPositionMs > 0L) {
+            if (startPositionMs > 0L && !usesRadioSpecificHttpTransport(track)) {
                 val targetBytes = (startPositionMs * bytesPerSecond) / 1000L
-                val frameAligned = targetBytes - (targetBytes % format.frameSize.coerceAtLeast(1))
+                val frameAligned = targetBytes - (targetBytes % frameSize)
                 skipBytesGracefully(pcmStream, frameAligned)
+            }
+
+            if (playbackSessionCounter.get() != sessionId) {
+                runCatching { line.close(); cueLine?.close() }
+                return
             }
 
             _state.value = _state.value.copy(
@@ -527,82 +547,111 @@ class DesktopAudioEngine(
                 )
             } else null
 
-            val buffer = ByteArray(4096)
-            var outBuffer = ByteArray(8192)
+            // Frame-aligned carry-over read buffer: never drop trailing partial-frame bytes!
+            val readChunkBytes = (8192 / frameSize).coerceAtLeast(1024) * frameSize
+            val buffer = ByteArray(readChunkBytes + frameSize)
+            val leftoverScratch = ByteArray(frameSize)
+            var leftoverBytes = 0
+            var outBuffer = ByteArray(readChunkBytes * 2)
             val stereoPair = FloatArray(2)
             var sourceBytesProcessed = (startPositionMs * bytesPerSecond) / 1000L
+            var lastUiEmitMs = 0L
 
-            while (currentCoroutineContext().isActive) {
-                if (paused) {
-                    delay(40)
-                    continue
+            try {
+                while (currentCoroutineContext().isActive && playbackSessionCounter.get() == sessionId) {
+                    if (paused) {
+                        delay(40)
+                        continue
+                    }
+
+                    // Enforce active Beat Loop region
+                    val loop = _state.value.loopRegion
+                    val currentPosMs = (sourceBytesProcessed * 1000L) / bytesPerSecond
+                    if (loop.enabled && loop.outMs > loop.inMs + 100L && currentPosMs >= loop.outMs) {
+                        scope.launch { play(track, loop.inMs) }
+                        return
+                    }
+
+                    val frameRead = readFrameAlignedChunk(
+                        stream = pcmStream,
+                        buffer = buffer,
+                        leftoverBuf = leftoverScratch,
+                        leftoverCount = leftoverBytes,
+                        frameSize = frameSize
+                    )
+                    if (frameRead.eof && frameRead.validBytes <= 0) break
+                    leftoverBytes = frameRead.nextLeftoverCount
+                    val validBytes = frameRead.validBytes
+                    if (validBytes <= 0) continue
+
+                    val processedBytes = processAndResampleBuffer(
+                        input = buffer,
+                        length = validBytes,
+                        channels = format.channels,
+                        pitchFactor = pitchSpeed,
+                        deckDsp = dspChain,
+                        masterDsp = masterChain,
+                        stereoScratch = stereoPair,
+                        reusableOut = outBuffer
+                    )
+                    if (processedBytes.size > outBuffer.size) {
+                        outBuffer = processedBytes
+                    }
+                    val outLen = processedOutputLength
+
+                    if (playbackSessionCounter.get() != sessionId) break
+
+                    // Write every output byte. SourceDataLine.write may return a
+                    // partial count, so a single call can silently drop audio data.
+                    writeFully(line, processedBytes, outLen, sessionId)
+
+                    // Write to headphone cue line if active
+                    if (cuePflActive && cueLine != null) {
+                        writeFully(cueLine, processedBytes, outLen, sessionId)
+                    }
+
+                    // Write to WAV mix recorder if active
+                    mixRecorder?.writePcm16Stereo(processedBytes, outLen)
+
+                    sourceBytesProcessed += validBytes
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastUiEmitMs >= 85L) {
+                        lastUiEmitMs = nowMs
+                        val positionMs = (sourceBytesProcessed * 1000L) / bytesPerSecond
+                        _state.value = _state.value.copy(
+                            positionMs = positionMs,
+                            vuLeft = lastVuLeft,
+                            vuRight = lastVuRight
+                        )
+                    }
                 }
-
-                // Enforce active Beat Loop region
-                val loop = _state.value.loopRegion
-                val currentPosMs = (sourceBytesProcessed * 1000L) / bytesPerSecond
-                if (loop.enabled && loop.outMs > loop.inMs + 100L && currentPosMs >= loop.outMs) {
-                    // Restart stream at loop.inMs
-                    scope.launch { play(track, loop.inMs) }
-                    return
+            } finally {
+                runCatching {
+                    if (playbackSessionCounter.get() == sessionId) {
+                        line.drain()
+                    } else {
+                        line.flush()
+                    }
+                    line.stop()
+                    line.close()
                 }
-
-                val read = pcmStream.read(buffer)
-                if (read <= 0) break
-
-                val validBytes = read - (read % format.frameSize.coerceAtLeast(2))
-                if (validBytes <= 0) continue
-
-                val processedBytes = processAndResampleBuffer(
-                    input = buffer,
-                    length = validBytes,
-                    channels = format.channels,
-                    pitchFactor = pitchSpeed,
-                    deckDsp = dspChain,
-                    masterDsp = masterChain,
-                    stereoScratch = stereoPair,
-                    reusableOut = outBuffer
-                )
-                if (processedBytes.size > outBuffer.size) {
-                    outBuffer = processedBytes
+                if (activeLine === line) activeLine = null
+                runCatching {
+                    cueLine?.stop()
+                    cueLine?.flush()
+                    cueLine?.close()
                 }
-                val outLen = processedOutputLength
-
-                // Write every output byte. SourceDataLine.write may return a
-                // partial count, so a single call can silently drop audio data.
-                writeFully(line, processedBytes, outLen)
-
-                // Write to headphone cue line if active
-                if (cuePflActive && cueLine != null) {
-                    writeFully(cueLine, processedBytes, outLen)
-                }
-
-                // Write to WAV mix recorder if active
-                mixRecorder?.writePcm16Stereo(processedBytes, outLen)
-
-                sourceBytesProcessed += validBytes
-                val positionMs = (sourceBytesProcessed * 1000L) / bytesPerSecond
-                _state.value = _state.value.copy(
-                    positionMs = positionMs,
-                    vuLeft = lastVuLeft,
-                    vuRight = lastVuRight
-                )
+                if (activeCueLine === cueLine) activeCueLine = null
             }
 
-            line.drain()
-            line.stop()
-            line.close()
-            activeLine = null
-            cueLine?.stop()
-            cueLine?.close()
-            activeCueLine = null
-
-            _state.value = _state.value.copy(
-                isPlaying = false,
-                vuLeft = 0f,
-                vuRight = 0f,
-                status = "Finished: ${track.title}"
-            )
+            if (playbackSessionCounter.get() == sessionId && currentCoroutineContext().isActive) {
+                _state.value = _state.value.copy(
+                    isPlaying = false,
+                    vuLeft = 0f,
+                    vuRight = 0f,
+                    status = "Finished: ${track.title}"
+                )
+            }
         }
     }
 
@@ -633,30 +682,89 @@ class DesktopAudioEngine(
             return reusableOut
         }
 
+        // Refresh DSP parameters ONCE per buffer instead of 44,100 times/sec
+        val deckFlat = deckDsp.prepareBuffer()
+        val masterFlat = masterDsp?.prepareBuffer() ?: true
         val speed = pitchFactor.coerceIn(0.50f, 1.50f)
+        val effectiveVolume = (masterGain * crossfaderGain).coerceIn(0f, 1f)
+
+        // Fast clean PCM path when pitch is 1.0x and no EQ/FX filters are active
+        if (deckFlat && masterFlat && abs(speed - 1.0f) < 0.0005f) {
+            val requiredBytes = inFrames * frameSize
+            val out = if (reusableOut.size >= requiredBytes) reusableOut else ByteArray(requiredBytes + 1024)
+            var peakL = 0f
+            var peakR = 0f
+            val unityGain = abs(effectiveVolume - 1.0f) < 0.001f
+
+            if (unityGain) {
+                System.arraycopy(input, 0, out, 0, requiredBytes)
+                // Lightweight VU peak scan (every 4th frame is plenty for smooth meters)
+                var idx = 0
+                val step = frameSize * 4
+                while (idx + frameSize <= requiredBytes) {
+                    val lAbs = abs(readSampleNormalized(input, idx))
+                    val rAbs = if (ch == 2) abs(readSampleNormalized(input, idx + 2)) else lAbs
+                    if (lAbs > peakL) peakL = lAbs
+                    if (rAbs > peakR) peakR = rAbs
+                    idx += step
+                }
+            } else {
+                var offset = 0
+                for (i in 0 until inFrames) {
+                    val sL = readSampleNormalized(input, offset) * effectiveVolume
+                    writeSampleNormalized(out, offset, sL)
+                    val absL = abs(sL)
+                    if (absL > peakL) peakL = absL
+
+                    if (ch == 2) {
+                        val sR = readSampleNormalized(input, offset + 2) * effectiveVolume
+                        writeSampleNormalized(out, offset + 2, sR)
+                        val absR = abs(sR)
+                        if (absR > peakR) peakR = absR
+                    } else {
+                        peakR = peakL
+                    }
+                    offset += frameSize
+                }
+            }
+
+            lastVuLeft = (lastVuLeft * 0.65f + peakL * 0.35f).coerceIn(0f, 1f)
+            lastVuRight = (lastVuRight * 0.65f + peakR * 0.35f).coerceIn(0f, 1f)
+            processedOutputLength = requiredBytes
+            return out
+        }
+
         val outFrames = max(1, (inFrames / speed).toInt())
         val requiredBytes = outFrames * frameSize
         val out = if (reusableOut.size >= requiredBytes) reusableOut else ByteArray(requiredBytes + 1024)
 
         var peakL = 0f
         var peakR = 0f
-        val effectiveVolume = (masterGain * crossfaderGain).coerceIn(0f, 1f)
+        val unitySpeed = abs(speed - 1.0f) < 0.0005f
 
         for (outIdx in 0 until outFrames) {
-            val srcPos = (outIdx * speed).coerceIn(0f, (inFrames - 1).toFloat())
-            val idx0 = srcPos.toInt()
-            val idx1 = min(inFrames - 1, idx0 + 1)
-            val frac = srcPos - idx0
+            val rawL: Float
+            val rawR: Float
+            if (unitySpeed) {
+                val off = outIdx * frameSize
+                rawL = readSampleNormalized(input, off)
+                rawR = if (ch == 2) readSampleNormalized(input, off + 2) else rawL
+            } else {
+                val srcPos = (outIdx * speed).coerceIn(0f, (inFrames - 1).toFloat())
+                val idx0 = srcPos.toInt()
+                val idx1 = min(inFrames - 1, idx0 + 1)
+                val frac = srcPos - idx0
 
-            val l0 = readSampleNormalized(input, idx0 * frameSize)
-            val l1 = readSampleNormalized(input, idx1 * frameSize)
-            val rawL = l0 + (l1 - l0) * frac
+                val l0 = readSampleNormalized(input, idx0 * frameSize)
+                val l1 = readSampleNormalized(input, idx1 * frameSize)
+                rawL = l0 + (l1 - l0) * frac
 
-            val rawR = if (ch == 2) {
-                val r0 = readSampleNormalized(input, idx0 * frameSize + 2)
-                val r1 = readSampleNormalized(input, idx1 * frameSize + 2)
-                r0 + (r1 - r0) * frac
-            } else rawL
+                rawR = if (ch == 2) {
+                    val r0 = readSampleNormalized(input, idx0 * frameSize + 2)
+                    val r1 = readSampleNormalized(input, idx1 * frameSize + 2)
+                    r0 + (r1 - r0) * frac
+                } else rawL
+            }
 
             stereoScratch[0] = rawL
             stereoScratch[1] = rawR
@@ -711,9 +819,12 @@ class DesktopAudioEngine(
 
     private fun openOutputLine(format: AudioFormat, mixerName: String): SourceDataLine {
         val info = DataLine.Info(SourceDataLine::class.java, format)
-        val bufferBytes = ((format.sampleRate * format.frameSize * bufferLatencyMs) / 1000f)
+        val frameSize = format.frameSize.coerceAtLeast(format.channels.coerceIn(1, 2) * 2)
+        val desiredBytes = ((format.sampleRate * frameSize * bufferLatencyMs.coerceIn(120, 350)) / 1000f)
             .toInt()
-            .coerceIn(2048, 65536)
+            .coerceIn(32_768, 131_072)
+        val alignedBufferBytes = (desiredBytes / frameSize).coerceAtLeast(1024) * frameSize
+
         val chosenLine: SourceDataLine = if (mixerName.isNotBlank()) {
             val matchingInfo = AudioSystem.getMixerInfo().firstOrNull { it.name.equals(mixerName, ignoreCase = true) }
             if (matchingInfo != null) {
@@ -725,7 +836,12 @@ class DesktopAudioEngine(
         } else {
             AudioSystem.getLine(info) as SourceDataLine
         }
-        chosenLine.open(format, bufferBytes)
+
+        try {
+            chosenLine.open(format, alignedBufferBytes)
+        } catch (_: Exception) {
+            chosenLine.open(format)
+        }
         return chosenLine
     }
 
@@ -733,13 +849,288 @@ class DesktopAudioEngine(
         val urlOrPath = track.effectiveStreamUrl
         val isRemote = track.isRemote || urlOrPath.startsWith("http://", true) || urlOrPath.startsWith("https://", true)
 
-        val sourceStream = if (isRemote) {
-            val connection = (URI.create(urlOrPath).toURL().openConnection() as HttpURLConnection).apply {
+        if (isRemote) {
+            val isRadio = usesRadioSpecificHttpTransport(track)
+            val resolvedUrl = if (isRadio) resolveRemoteUrlAndPlaylist(urlOrPath, track) else urlOrPath
+
+            // For live internet radio streams, prefer ffmpeg when available on Linux because
+            // it handles Icecast/Shoutcast ICY, AAC/AAC+, HLS, MP3 sync recovery, and auto-reconnect cleanly.
+            if (isRadio && isFfmpegAvailable()) {
+                val ffmpegStream = runCatching { openFfmpegPcmStream(resolvedUrl, isLiveRadio = true) }.getOrNull()
+                if (ffmpegStream != null) return ffmpegStream
+            }
+
+            // Primary Java Sound HTTP stream with full cross-protocol redirect following
+            val javaSoundResult = runCatching {
+                openRemoteJavaSoundPcmStream(resolvedUrl, track)
+            }
+            if (javaSoundResult.isSuccess) {
+                return javaSoundResult.getOrThrow()
+            }
+
+            // Automatic fallback to ffmpeg (handles AAC, AAC+, HLS, Opus, non-standard MP3 headers, etc.)
+            if (isFfmpegAvailable()) {
+                val ffmpegFallback = runCatching { openFfmpegPcmStream(resolvedUrl, isLiveRadio = isRadio) }
+                if (ffmpegFallback.isSuccess) {
+                    return ffmpegFallback.getOrThrow()
+                }
+            }
+
+            throw javaSoundResult.exceptionOrNull()
+                ?: IOException("Unable to open remote audio stream: $resolvedUrl")
+        }
+
+        // Local file playback
+        val localFile = File(urlOrPath)
+        val javaLocal = runCatching {
+            val rawStream = AudioSystem.getAudioInputStream(localFile)
+            convertToStandardPcm16(rawStream)
+        }
+        if (javaLocal.isSuccess) return javaLocal.getOrThrow()
+
+        if (isFfmpegAvailable()) {
+            return openFfmpegPcmStream(localFile.absolutePath, isLiveRadio = false)
+        }
+        throw javaLocal.exceptionOrNull() ?: IOException("Unsupported audio file: ${localFile.name}")
+    }
+
+    private fun openRemoteJavaSoundPcmStream(url: String, track: DesktopTrack): AudioInputStream {
+        val connection = openHttpConnectionFollowingRedirects(url, track)
+        val contentType = connection.contentType.orEmpty().lowercase(Locale.ROOT)
+        // If server returned a playlist body without a playlist extension, unwrap it once
+        if (contentType.contains("mpegurl") || contentType.contains("scpls") || contentType.contains("x-pls")) {
+            val playlistText = runCatching {
+                connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            }.getOrDefault("")
+            connection.disconnect()
+            val nested = extractFirstStreamUrlFromPlaylistText(playlistText)
+                ?: throw IOException("Radio playlist contained no playable stream URL")
+            val nestedConn = openHttpConnectionFollowingRedirects(nested, track)
+            return decodeHttpConnectionWithJavaSound(nestedConn)
+        }
+        return decodeHttpConnectionWithJavaSound(connection)
+    }
+
+    private fun decodeHttpConnectionWithJavaSound(connection: HttpURLConnection): AudioInputStream {
+        val remoteInput = BufferedInputStream(connection.inputStream, 256 * 1024)
+        val decoded = try {
+            AudioSystem.getAudioInputStream(remoteInput)
+        } catch (firstError: Exception) {
+            // Live Icecast/Shoutcast MP3 streams occasionally begin mid-frame; try aligning to MPEG sync word.
+            val aligned = runCatching {
+                alignBufferedStreamToMpegSync(remoteInput)
+                AudioSystem.getAudioInputStream(remoteInput)
+            }
+            if (aligned.isSuccess) {
+                aligned.getOrThrow()
+            } else {
+                runCatching { remoteInput.close() }
+                connection.disconnect()
+                throw IOException(
+                    "Unsupported or invalid audio stream: ${firstError.message ?: firstError.javaClass.simpleName}",
+                    firstError
+                )
+            }
+        }
+        val closingStream = object : FilterInputStream(decoded) {
+            override fun close() {
+                try {
+                    super.close()
+                } finally {
+                    connection.disconnect()
+                }
+            }
+        }
+        val wrapped = AudioInputStream(closingStream, decoded.format, decoded.frameLength)
+        return convertToStandardPcm16(wrapped)
+    }
+
+    private fun convertToStandardPcm16(sourceStream: AudioInputStream): AudioInputStream {
+        try {
+            val base = sourceStream.format
+            val channels = base.channels.takeIf { it in 1..2 } ?: 2
+            val sampleRate = base.sampleRate.takeIf { it > 0f } ?: 44_100f
+            val pcmFormat = AudioFormat(
+                AudioFormat.Encoding.PCM_SIGNED,
+                sampleRate,
+                16,
+                channels,
+                channels * 2,
+                sampleRate,
+                false
+            )
+            val pcm = if (base.matches(pcmFormat)) sourceStream else AudioSystem.getAudioInputStream(pcmFormat, sourceStream)
+            // Verify the Linux audio system accepts this exact output format; if not (e.g. 22050Hz mono),
+            // convert to universal 44100 Hz 16-bit stereo PCM.
+            val lineInfo = DataLine.Info(SourceDataLine::class.java, pcm.format)
+            if (AudioSystem.isLineSupported(lineInfo)) {
+                return pcm
+            }
+            val universalFormat = AudioFormat(
+                AudioFormat.Encoding.PCM_SIGNED,
+                44_100f,
+                16,
+                2,
+                4,
+                44_100f,
+                false
+            )
+            return if (AudioSystem.isConversionSupported(universalFormat, pcm.format)) {
+                AudioSystem.getAudioInputStream(universalFormat, pcm)
+            } else {
+                pcm
+            }
+        } catch (error: Exception) {
+            runCatching { sourceStream.close() }
+            throw error
+        }
+    }
+
+    private fun alignBufferedStreamToMpegSync(stream: BufferedInputStream) {
+        val probeSize = 32 * 1024
+        stream.mark(probeSize)
+        val probe = ByteArray(probeSize)
+        var total = 0
+        while (total < probeSize) {
+            val r = stream.read(probe, total, probeSize - total)
+            if (r <= 0) break
+            total += r
+        }
+        stream.reset()
+        // Find MPEG audio frame sync (0xFF followed by 0xE0..0xFF, valid layer != 00)
+        for (i in 0 until (total - 3)) {
+            val b0 = probe[i].toInt() and 0xFF
+            val b1 = probe[i + 1].toInt() and 0xFF
+            val b2 = probe[i + 2].toInt() and 0xFF
+            val isMpegSync = b0 == 0xFF && (b1 and 0xE0) == 0xE0 && (b1 and 0x06) != 0 && (b2 and 0xF0) != 0xF0
+            if (isMpegSync) {
+                if (i > 0) {
+                    var skipped = 0L
+                    while (skipped < i) {
+                        val s = stream.skip(i - skipped)
+                        if (s <= 0) break
+                        skipped += s
+                    }
+                }
+                return
+            }
+        }
+    }
+
+    private fun openFfmpegPcmStream(source: String, isLiveRadio: Boolean): AudioInputStream {
+        val cmd = buildList {
+            add("ffmpeg")
+            add("-nostdin")
+            add("-hide_banner")
+            add("-loglevel")
+            add("error")
+            if (source.startsWith("http://", true) || source.startsWith("https://", true)) {
+                add("-reconnect")
+                add("1")
+                add("-reconnect_at_eof")
+                add(if (isLiveRadio) "1" else "0")
+                add("-reconnect_streamed")
+                add("1")
+                add("-reconnect_delay_max")
+                add("5")
+                add("-user_agent")
+                add("DJ-Linux/4.1.5 (FFmpeg Audio)")
+                add("-headers")
+                add("Icy-MetaData: 0\r\n")
+            }
+            add("-i")
+            add(source)
+            add("-vn")
+            add("-sn")
+            add("-dn")
+            add("-f")
+            add("s16le")
+            add("-acodec")
+            add("pcm_s16le")
+            add("-ar")
+            add("44100")
+            add("-ac")
+            add("2")
+            add("pipe:1")
+        }
+
+        val process = ProcessBuilder(cmd)
+            .redirectError(ProcessBuilder.Redirect.DISCARD)
+            .start()
+
+        val buffered = BufferedInputStream(process.inputStream, 64 * 1024)
+        // Verify that ffmpeg actually produces audio bytes before returning the stream
+        buffered.mark(8192)
+        val probe = ByteArray(1024)
+        val firstRead = buffered.read(probe)
+        if (firstRead <= 0) {
+            runCatching { buffered.close() }
+            runCatching {
+                process.destroy()
+                if (!process.waitFor(1, TimeUnit.SECONDS)) process.destroyForcibly()
+            }
+            throw IOException("FFmpeg could not decode audio stream: $source")
+        }
+        buffered.reset()
+
+        val pcmFormat = AudioFormat(
+            AudioFormat.Encoding.PCM_SIGNED,
+            44_100f,
+            16,
+            2,
+            4,
+            44_100f,
+            false
+        )
+        val processStream = object : FilterInputStream(buffered) {
+            override fun close() {
+                try {
+                    super.close()
+                } finally {
+                    runCatching {
+                        process.destroy()
+                        if (!process.waitFor(1, TimeUnit.SECONDS)) {
+                            process.destroyForcibly()
+                        }
+                    }
+                }
+            }
+        }
+        return AudioInputStream(processStream, pcmFormat, AudioSystem.NOT_SPECIFIED.toLong())
+    }
+
+    private fun resolveRemoteUrlAndPlaylist(initialUrl: String, track: DesktopTrack): String {
+        val ext = initialUrl.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext in setOf("m3u", "pls", "xspf")) {
+            return runCatching {
+                val conn = openHttpConnectionFollowingRedirects(initialUrl, track, readTimeoutOverrideMs = 10_000)
+                try {
+                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    extractFirstStreamUrlFromPlaylistText(body) ?: initialUrl
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrDefault(initialUrl)
+        }
+        return initialUrl
+    }
+
+    private fun openHttpConnectionFollowingRedirects(
+        startUrl: String,
+        track: DesktopTrack,
+        maxRedirects: Int = 8,
+        readTimeoutOverrideMs: Int? = null
+    ): HttpURLConnection {
+        var currentUrl = startUrl
+        var redirects = 0
+        while (true) {
+            val connection = (URI.create(currentUrl).toURL().openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 15_000
-                readTimeout = if (usesRadioSpecificHttpTransport(track)) 0 else 30_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "DJ-Linux/4.1.4 (Java Sound)")
+                readTimeout = readTimeoutOverrideMs ?: if (usesRadioSpecificHttpTransport(track)) 25_000 else 30_000
+                // Handle redirects manually so HTTP <-> HTTPS cross-protocol redirects always succeed
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "DJ-Linux/4.1.5 (Linux Audio)")
                 setRequestProperty("Accept", "audio/mpeg,audio/ogg,audio/flac,audio/wav,audio/*,*/*")
                 setRequestProperty("Accept-Encoding", "identity")
                 when {
@@ -759,50 +1150,22 @@ class DesktopAudioEngine(
                 connection.disconnect()
                 throw IOException("Could not connect to audio source: ${error.message ?: error.javaClass.simpleName}", error)
             }
+            if (code in setOf(301, 302, 303, 307, 308)) {
+                val location = connection.getHeaderField("Location")?.trim().orEmpty()
+                connection.disconnect()
+                if (location.isBlank() || redirects >= maxRedirects) {
+                    throw IOException("Audio source redirect failed (HTTP $code)")
+                }
+                currentUrl = URI.create(currentUrl).resolve(location).toString()
+                redirects++
+                continue
+            }
             if (code !in 200..299) {
                 val detail = runCatching { connection.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
                 connection.disconnect()
                 throw IOException("Audio source returned HTTP $code${if (detail.isBlank()) "" else ": ${detail.take(160)}"}")
             }
-            val remoteInput = BufferedInputStream(connection.inputStream, 64 * 1024)
-            val decoded = try {
-                AudioSystem.getAudioInputStream(remoteInput)
-            } catch (error: Exception) {
-                runCatching { remoteInput.close() }
-                connection.disconnect()
-                throw IOException("Unsupported or invalid audio stream: ${error.message ?: error.javaClass.simpleName}", error)
-            }
-            val closingStream = object : FilterInputStream(decoded) {
-                override fun close() {
-                    try {
-                        super.close()
-                    } finally {
-                        connection.disconnect()
-                    }
-                }
-            }
-            AudioInputStream(closingStream, decoded.format, decoded.frameLength)
-        } else {
-            AudioSystem.getAudioInputStream(File(urlOrPath))
-        }
-
-        try {
-            val base = sourceStream.format
-            val channels = base.channels.takeIf { it in 1..2 } ?: 2
-            val sampleRate = base.sampleRate.takeIf { it > 0 } ?: 44_100f
-            val pcmFormat = AudioFormat(
-                AudioFormat.Encoding.PCM_SIGNED,
-                sampleRate,
-                16,
-                channels,
-                channels * 2,
-                sampleRate,
-                false
-            )
-            return AudioSystem.getAudioInputStream(pcmFormat, sourceStream)
-        } catch (error: Exception) {
-            runCatching { sourceStream.close() }
-            throw error
+            return connection
         }
     }
 
@@ -819,21 +1182,33 @@ class DesktopAudioEngine(
         return 0L
     }
 
-    private suspend fun writeFully(line: SourceDataLine, bytes: ByteArray, length: Int) {
+    private suspend fun writeFully(line: SourceDataLine, bytes: ByteArray, length: Int, sessionId: Long) {
         var offset = 0
-        while (offset < length && currentCoroutineContext().isActive) {
+        while (offset < length && currentCoroutineContext().isActive && playbackSessionCounter.get() == sessionId) {
             if (!line.isOpen) return
             val written = line.write(bytes, offset, length - offset)
             if (written > 0) {
                 offset += written
             } else {
                 // Do not spin if the audio line temporarily cannot accept data.
-                delay(1)
+                delay(2)
             }
         }
     }
 
     companion object {
+        private val cachedFfmpegAvailable: Boolean by lazy {
+            runCatching {
+                val proc = ProcessBuilder("ffmpeg", "-version")
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+                proc.waitFor(3, TimeUnit.SECONDS) && proc.exitValue() == 0
+            }.getOrDefault(false)
+        }
+
+        fun isFfmpegAvailable(): Boolean = cachedFfmpegAvailable
+
         fun listOutputMixers(): List<String> = runCatching {
             AudioSystem.getMixerInfo().filter { info ->
                 runCatching { AudioSystem.getMixer(info).sourceLineInfo.isNotEmpty() }.getOrDefault(false)
@@ -853,6 +1228,62 @@ class DesktopAudioEngine(
             }
         }
     }
+}
+
+internal data class FrameAlignedReadResult(
+    val validBytes: Int,
+    val nextLeftoverCount: Int,
+    val eof: Boolean
+)
+
+/**
+ * Reads from [stream] while preserving any trailing partial PCM frame bytes across calls.
+ * Never discards leftover bytes, preventing 16-bit stereo sample byte-misalignment noise.
+ */
+internal fun readFrameAlignedChunk(
+    stream: InputStream,
+    buffer: ByteArray,
+    leftoverBuf: ByteArray,
+    leftoverCount: Int,
+    frameSize: Int
+): FrameAlignedReadResult {
+    val safeFrameSize = frameSize.coerceAtLeast(2)
+    val safeLeftover = leftoverCount.coerceIn(0, min(safeFrameSize - 1, leftoverBuf.size))
+    if (safeLeftover > 0) {
+        System.arraycopy(leftoverBuf, 0, buffer, 0, safeLeftover)
+    }
+    val readCapacity = (buffer.size - safeLeftover).coerceAtLeast(1)
+    val read = stream.read(buffer, safeLeftover, readCapacity)
+    if (read <= 0) {
+        return FrameAlignedReadResult(validBytes = 0, nextLeftoverCount = 0, eof = true)
+    }
+    val total = safeLeftover + read
+    val nextLeftover = total % safeFrameSize
+    val validBytes = total - nextLeftover
+    if (nextLeftover > 0) {
+        System.arraycopy(buffer, validBytes, leftoverBuf, 0, nextLeftover)
+    }
+    return FrameAlignedReadResult(validBytes = validBytes, nextLeftoverCount = nextLeftover, eof = false)
+}
+
+internal fun extractFirstStreamUrlFromPlaylistText(body: String): String? {
+    if (body.isBlank()) return null
+    val lines = body.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+    // M3U / direct lines
+    val direct = lines.firstOrNull {
+        !it.startsWith("#") && (it.startsWith("http://", true) || it.startsWith("https://", true))
+    }
+    if (direct != null) return direct
+    // PLS format: File1=http://...
+    val pls = lines.firstOrNull { it.startsWith("File", ignoreCase = true) && it.contains("=") }
+        ?.substringAfter('=')
+        ?.trim()
+        ?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+    if (pls != null) return pls
+    // XSPF <location>http://...</location>
+    val xspf = Regex("""<location>\s*(https?://[^<\s]+)\s*</location>""", RegexOption.IGNORE_CASE)
+        .find(body)?.groupValues?.get(1)
+    return xspf
 }
 
 /**

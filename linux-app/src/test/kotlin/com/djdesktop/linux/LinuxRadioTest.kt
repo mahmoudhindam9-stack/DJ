@@ -141,6 +141,33 @@ class LinuxRadioTest {
         val stations = RadioBrowserRepository.parseStationsJson(json)
         assertEquals(1, stations.size)
         assertEquals("mp3-ok", stations.single().id)
+
+        val extendedStations = RadioBrowserRepository.parseStationsJson(json, allowExtendedCodecs = true)
+        assertEquals(3, extendedStations.size)
+        assertEquals("mp3-ok", extendedStations.first().id)
+    }
+
+    @Test
+    fun extractsFirstPlayableStreamUrlFromM3uPlsAndXspfPlaylists() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1,Cairo Radio
+            https://stream.example.test/cairo.mp3
+        """.trimIndent()
+        assertEquals("https://stream.example.test/cairo.mp3", extractFirstStreamUrlFromPlaylistText(m3u))
+
+        val pls = """
+            [playlist]
+            NumberOfEntries=1
+            File1=http://radio.example.test:8000/live
+            Title1=Live Radio
+        """.trimIndent()
+        assertEquals("http://radio.example.test:8000/live", extractFirstStreamUrlFromPlaylistText(pls))
+
+        val xspf = """
+            <playlist><trackList><track><location>https://xspf.example.test/audio.ogg</location></track></trackList></playlist>
+        """.trimIndent()
+        assertEquals("https://xspf.example.test/audio.ogg", extractFirstStreamUrlFromPlaylistText(xspf))
     }
 
 }

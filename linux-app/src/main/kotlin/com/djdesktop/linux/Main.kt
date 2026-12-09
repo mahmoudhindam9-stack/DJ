@@ -57,12 +57,12 @@ private fun resolveAccentColor(name: String): Color = when (name) {
 }
 
 private enum class LinuxPage(val labelEn: String, val labelAr: String, val icon: ImageVector) {
+    LIBRARY("Library", "المكتبة", Icons.Filled.LibraryMusic),
     PLAYER("Player", "المشغل", Icons.Filled.PlayCircleFilled),
     EQUALIZER("Equalizer & FX", "الإكولايزر والمؤثرات", Icons.Filled.GraphicEq),
     ONLINE("Online Music", "موسيقى أونلاين", Icons.Filled.Public),
     RADIO("Radio", "الراديو", Icons.Filled.Radio),
     DJ_STUDIO("DJ Studio", "استوديو DJ", Icons.Filled.Album),
-    LIBRARY("Library", "المكتبة", Icons.Filled.LibraryMusic),
     PLAYLISTS("Playlists", "قوائم التشغيل", Icons.Filled.QueueMusic),
     AI_MOODS("AI Moods", "الأمزجة الذكية", Icons.Filled.AutoAwesome),
     QURAN("Holy Quran", "القرآن الكريم", Icons.Filled.MenuBook),
@@ -111,6 +111,14 @@ fun main() = application {
                         prefsState = prefsState.copy(fullScreenMode = nextFull)
                         libraryStore.saveAppPreferences(prefsState)
                         true
+                    }
+                    Key.Escape -> {
+                        if (windowState.placement == WindowPlacement.Fullscreen || prefsState.fullScreenMode) {
+                            windowState.placement = WindowPlacement.Floating
+                            prefsState = prefsState.copy(fullScreenMode = false)
+                            libraryStore.saveAppPreferences(prefsState)
+                            true
+                        } else false
                     }
                     Key.DirectionLeft -> {
                         if (event.isAltPressed) {
@@ -176,11 +184,21 @@ fun main() = application {
                         libraryStore.saveAppPreferences(prefsState)
                         windowState.placement = if (prefsState.fullScreenMode) WindowPlacement.Fullscreen else WindowPlacement.Floating
                     },
-                    onRestartApp = {
+                    onRestartApp = { executableOverride ->
+                        runCatching {
+                            mainEngine.close()
+                            deckAEngine.close()
+                            deckBEngine.close()
+                        }
+                        val targetExecutable = executableOverride
+                            ?.takeIf { it.isNotBlank() && File(it).canExecute() }
+                            ?: LinuxAutoUpdater.resolveActiveLauncherExecutable(libraryStore.getAppDataDirectory())?.absolutePath
+                            ?: "/usr/local/bin/dj-desktop-android-port"
+                        val quoted = "'" + targetExecutable.replace("'", "'\\''") + "'"
                         runCatching {
                             ProcessBuilder(
                                 "sh", "-c",
-                                "sleep 1; nohup /usr/local/bin/dj-desktop-android-port >/dev/null 2>&1 &"
+                                "sleep 1; if command -v setsid >/dev/null 2>&1; then setsid $quoted >/dev/null 2>&1 </dev/null & else nohup $quoted >/dev/null 2>&1 </dev/null & fi"
                             ).start()
                         }
                         exitApplication()
@@ -204,7 +222,7 @@ private fun DjDesktopRootApp(
     crossfader: Float,
     onCrossfaderChange: (Float) -> Unit,
     onUpdatePrefs: ((AppPreferencesState) -> AppPreferencesState) -> Unit,
-    onRestartApp: () -> Unit
+    onRestartApp: (String?) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val mainSnapshot by mainEngine.state.collectAsState()
@@ -218,7 +236,7 @@ private fun DjDesktopRootApp(
     val panelColor = if (prefsState.isDarkTheme) DjDarkPanel else DjLightPanel
     val panelRaisedColor = if (prefsState.isDarkTheme) DjDarkPanelRaised else DjLightPanelRaised
 
-    var selectedPage by remember { mutableStateOf(LinuxPage.PLAYER) }
+    var selectedPage by remember { mutableStateOf(LinuxPage.LIBRARY) }
     var showQueueDialog by remember { mutableStateOf(false) }
     var tracks by remember {
         mutableStateOf(
@@ -241,6 +259,14 @@ private fun DjDesktopRootApp(
     var masterVolume by remember { mutableStateOf(0.85f) }
     var availableMixers by remember { mutableStateOf(DesktopAudioEngine.listOutputMixers()) }
     var isTransitioning by remember { mutableStateOf(false) }
+
+    // Automatically relaunch into newly installed Linux update when ready
+    LaunchedEffect(updaterState.autoRestartExecutablePath) {
+        val executable = updaterState.autoRestartExecutablePath
+        if (!executable.isNullOrBlank()) {
+            onRestartApp(executable)
+        }
+    }
 
     // Apply selected output devices & latency
     LaunchedEffect(prefsState.masterOutputDevice, prefsState.cueOutputDevice, prefsState.audioBufferMs) {
@@ -483,7 +509,7 @@ private fun DjDesktopRootApp(
                             Button(
                                 onClick = {
                                     when {
-                                        updaterState.restartRequired -> onRestartApp()
+                                        updaterState.restartRequired -> onRestartApp(updaterState.autoRestartExecutablePath)
                                         updaterState.phase == LinuxUpdaterPhase.READY_TO_INSTALL -> autoUpdater.installVerifiedUpdate()
                                         else -> autoUpdater.downloadAvailableUpdate()
                                     }
@@ -508,38 +534,41 @@ private fun DjDesktopRootApp(
             }
 
             Row(Modifier.weight(1f).fillMaxWidth()) {
-                // Left Navigation Rail / Sidebar (hidden in compact/mini mode if collapsed)
-                if (!prefsState.compactMode) {
-                    AppNavigationSidebar(
-                        selectedPage = selectedPage,
-                        trackCount = tracks.size,
-                        favoriteCount = favorites.size,
-                        isArabic = isArabic,
-                        accentColor = accentColor,
-                        panelColor = panelColor,
-                        panelRaisedColor = panelRaisedColor,
-                        onSelectPage = { selectedPage = it },
-                        onOpenFiles = {
-                            val chosen = chooseAudioFiles()
-                            if (chosen.isNotEmpty()) {
-                                tracks = (tracks + DesktopLibrary.fromFiles(chosen)).distinctBy { it.pathOrUrl }
+                // Hide navigation rail when Player is in dedicated Full-Screen mode
+                val hideNavForFullScreenPlayer = prefsState.fullScreenMode && selectedPage == LinuxPage.PLAYER
+                if (!hideNavForFullScreenPlayer) {
+                    if (!prefsState.compactMode) {
+                        AppNavigationSidebar(
+                            selectedPage = selectedPage,
+                            trackCount = tracks.size,
+                            favoriteCount = favorites.size,
+                            isArabic = isArabic,
+                            accentColor = accentColor,
+                            panelColor = panelColor,
+                            panelRaisedColor = panelRaisedColor,
+                            onSelectPage = { selectedPage = it },
+                            onOpenFiles = {
+                                val chosen = chooseAudioFiles()
+                                if (chosen.isNotEmpty()) {
+                                    tracks = (tracks + DesktopLibrary.fromFiles(chosen)).distinctBy { it.pathOrUrl }
+                                }
+                            },
+                            onScanFolder = {
+                                val folder = chooseDirectory()
+                                if (folder != null) {
+                                    tracks = (tracks + DesktopLibrary.scanDirectory(folder)).distinctBy { it.pathOrUrl }
+                                }
                             }
-                        },
-                        onScanFolder = {
-                            val folder = chooseDirectory()
-                            if (folder != null) {
-                                tracks = (tracks + DesktopLibrary.scanDirectory(folder)).distinctBy { it.pathOrUrl }
-                            }
-                        }
-                    )
-                } else {
-                    // Compact Mini Navigation Strip
-                    CompactIconRail(
-                        selectedPage = selectedPage,
-                        accentColor = accentColor,
-                        panelColor = panelColor,
-                        onSelectPage = { selectedPage = it }
-                    )
+                        )
+                    } else {
+                        // Compact Mini Navigation Strip
+                        CompactIconRail(
+                            selectedPage = selectedPage,
+                            accentColor = accentColor,
+                            panelColor = panelColor,
+                            onSelectPage = { selectedPage = it }
+                        )
+                    }
                 }
 
                 // Active Page Content
@@ -599,6 +628,15 @@ private fun DjDesktopRootApp(
                                 tracks = deduped
                             },
                             onPlayMain = { track -> startPlaybackQueue(filteredTracks, track) },
+                            onOpenFullScreenPlayer = { track ->
+                                if (track != null) {
+                                    startPlaybackQueue(filteredTracks, track)
+                                } else if (mainSnapshot.track == null && filteredTracks.isNotEmpty()) {
+                                    startPlaybackQueue(filteredTracks, filteredTracks.first())
+                                }
+                                selectedPage = LinuxPage.PLAYER
+                                onUpdatePrefs { it.copy(fullScreenMode = true) }
+                            },
                             onAddToQueue = ::addToQueue,
                             onAddToPlaylist = ::addTrackToPlaylist,
                             onLoadDeckA = { track ->
@@ -654,6 +692,7 @@ private fun DjDesktopRootApp(
                             queueCount = playbackQueue.size,
                             playbackMode = playbackMode,
                             isArabic = isArabic,
+                            isFullScreen = prefsState.fullScreenMode,
                             accentColor = accentColor,
                             panelColor = panelColor,
                             hasCue = mainSnapshot.hotCues.any { it.index == 0 },
@@ -679,6 +718,15 @@ private fun DjDesktopRootApp(
                             onTriggerCue = ::triggerMainCue,
                             onPlaybackModeChange = { playbackMode = it },
                             onOpenQueue = { showQueueDialog = true },
+                            onToggleFullScreen = {
+                                onUpdatePrefs { it.copy(fullScreenMode = !it.fullScreenMode) }
+                            },
+                            onBackToLibrary = {
+                                selectedPage = LinuxPage.LIBRARY
+                                if (prefsState.fullScreenMode) {
+                                    onUpdatePrefs { it.copy(fullScreenMode = false) }
+                                }
+                            },
                             onSendToDeckA = {
                                 mainSnapshot.track?.let {
                                     loadTrackToDeck(true, it, autoPlay = false)
@@ -852,7 +900,7 @@ private fun DjDesktopRootApp(
                                 libraryStore.clear()
                             },
                             onBackupRestored = { restored -> tracks = restored },
-                            onRestartApp = onRestartApp
+                            onRestartApp = { onRestartApp(updaterState.autoRestartExecutablePath) }
                         )
                     }
                 }
@@ -1170,6 +1218,7 @@ private fun ProLibraryPage(
     onImportPlaylistM3u: () -> Unit,
     onRemoveDuplicates: () -> Unit,
     onPlayMain: (DesktopTrack) -> Unit,
+    onOpenFullScreenPlayer: (DesktopTrack?) -> Unit,
     onAddToQueue: (DesktopTrack) -> Unit,
     onAddToPlaylist: (DesktopTrack, String) -> Unit,
     onLoadDeckA: (DesktopTrack) -> Unit,
@@ -1190,7 +1239,7 @@ private fun ProLibraryPage(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(Modifier.weight(1f)) {
                 Text(
                     if (isArabic) "مكتبة الموسيقى الاحترافية وتنظيم المجموعات" else "Pro Music Library, Auto-Organizer & Playlists",
                     fontSize = 22.sp,
@@ -1203,7 +1252,19 @@ private fun ProLibraryPage(
                     fontSize = 11.sp
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = { onOpenFullScreenPlayer(null) },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Filled.Fullscreen, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        if (isArabic) "المشغل ملء الشاشة" else "Full-Screen Player",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
                 FilterChip(
                     selected = favoritesOnly,
                     onClick = onToggleFavoritesOnly,
@@ -1343,7 +1404,13 @@ private fun ProLibraryPage(
                                     Spacer(Modifier.width(4.dp))
                                     Text(if (isArabic) "تشغيل" else "Play", fontSize = 11.sp)
                                 }
-                                Spacer(Modifier.width(6.dp))
+                                IconButton(onClick = { onOpenFullScreenPlayer(track) }) {
+                                    Icon(
+                                        Icons.Filled.Fullscreen,
+                                        contentDescription = if (isArabic) "تشغيل في المشغل بملء الشاشة" else "Play in Full-Screen Player",
+                                        tint = accentColor
+                                    )
+                                }
                                 OutlinedButton(
                                     onClick = { onLoadDeckA(track) },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
@@ -1369,6 +1436,7 @@ private fun ProPlayerPage(
     queueCount: Int,
     playbackMode: PlaybackMode,
     isArabic: Boolean,
+    isFullScreen: Boolean,
     accentColor: Color,
     panelColor: Color,
     hasCue: Boolean,
@@ -1384,6 +1452,8 @@ private fun ProPlayerPage(
     onTriggerCue: () -> Unit,
     onPlaybackModeChange: (PlaybackMode) -> Unit,
     onOpenQueue: () -> Unit,
+    onToggleFullScreen: () -> Unit,
+    onBackToLibrary: () -> Unit,
     onSendToDeckA: () -> Unit,
     onSendToDeckB: () -> Unit
 ) {
@@ -1406,9 +1476,32 @@ private fun ProPlayerPage(
                     fontSize = 12.sp
                 )
             }
-            OutlinedButton(onClick = onOpenQueue) {
-                Icon(Icons.Filled.QueueMusic, null, modifier = Modifier.size(17.dp))
-                Text(if (isArabic) "قائمة الانتظار ($queueCount)" else "Queue ($queueCount)")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = onBackToLibrary) {
+                    Icon(Icons.Filled.LibraryMusic, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(if (isArabic) "المكتبة" else "Library")
+                }
+                Button(onClick = onToggleFullScreen) {
+                    Icon(
+                        if (isFullScreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                        null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        if (isFullScreen) {
+                            if (isArabic) "خروج من ملء الشاشة" else "Exit Full-Screen"
+                        } else {
+                            if (isArabic) "ملء الشاشة" else "Full-Screen"
+                        }
+                    )
+                }
+                OutlinedButton(onClick = onOpenQueue) {
+                    Icon(Icons.Filled.QueueMusic, null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (isArabic) "قائمة الانتظار ($queueCount)" else "Queue ($queueCount)")
+                }
             }
         }
         Surface(color = panelColor, shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1430,7 +1523,7 @@ private fun ProPlayerPage(
                             maxLines = 1
                         )
                         Text(
-                            snapshot.track?.let { "\${it.artist} • \${it.category} • \${it.mood} • \${snapshot.effectiveBpm} BPM (\${snapshot.camelotKey})" }
+                            snapshot.track?.let { "${it.artist} • ${it.category} • ${it.mood} • ${snapshot.effectiveBpm} BPM (${snapshot.camelotKey})" }
                                 ?: if (isArabic) "اختر أغنية من المكتبة أو الأونلاين" else "Select a track from Library or Online Music",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 13.sp

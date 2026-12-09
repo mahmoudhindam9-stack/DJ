@@ -504,9 +504,23 @@ class DspBiquadFilter {
         a2 = 0.0
     }
 
+    fun resetState() {
+        x1 = 0.0
+        x2 = 0.0
+        y1 = 0.0
+        y2 = 0.0
+    }
+
     fun process(sample: Float): Float {
+        if (!sample.isFinite()) return 0f
         val x = sample.toDouble()
-        val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        var y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        if (!y.isFinite()) {
+            resetState()
+            return sample
+        }
+        // Flush tiny denormals to zero to avoid CPU spikes on x86_64 JVMs
+        if (abs(y) < 1e-24) y = 0.0
         x2 = x1
         x1 = x
         y2 = y1
@@ -527,6 +541,14 @@ class RealTimeStereoDspChain(
     private val applyOutputLimiter: Boolean = true
 ) {
     private var syncedVersion = -1L
+
+    // Per-buffer cached parameters so the inner audio loop never touches StateFlow 44,100 times/sec
+    private var cachedFx: DspEffectParameters = DesktopEqualizerState.getFx(target)
+    private var cachedGraphicEqOn: Boolean = false
+    private var cachedAnyGraphicBandActive: Boolean = false
+    private var cachedAnyDeckEqActive: Boolean = false
+    private var cachedLinearPreamp: Float = 1.0f
+    private var cachedFlatBypass: Boolean = true
 
     // 10-band graphic EQ filters (L & R)
     private val eqBandsL = Array(DesktopEqualizerState.frequencies.size) { DspBiquadFilter() }
@@ -605,30 +627,60 @@ class RealTimeStereoDspChain(
     // Auto-Gain RMS envelope follower
     private var rmsEnvelope = 0.18f
 
+    /**
+     * Call once per PCM buffer before iterating samples so parameter updates and
+     * bypass detection cost virtually zero CPU.
+     */
+    fun prepareBuffer(): Boolean {
+        syncParametersIfNeeded()
+        return cachedFlatBypass
+    }
+
+    fun isFlatBypass(): Boolean {
+        syncParametersIfNeeded()
+        return cachedFlatBypass
+    }
+
     fun syncParametersIfNeeded() {
         val currentVer = DesktopEqualizerState.version
         if (currentVer == syncedVersion) return
         val gains = DesktopEqualizerState.bandsDb.value
         val fx = DesktopEqualizerState.getFx(target)
+        cachedFx = fx
 
+        val graphicEqOn = applyGraphicEq && DesktopEqualizerState.graphicEqEnabled.value
+        cachedGraphicEqOn = graphicEqOn
+
+        var anyGraphicBand = false
         if (applyGraphicEq) {
-            val graphicEqOn = DesktopEqualizerState.graphicEqEnabled.value
             for (i in DesktopEqualizerState.frequencies.indices) {
                 val freq = DesktopEqualizerState.frequencies[i].toFloat()
                 val gain = if (graphicEqOn) gains[i] else 0f
+                if (abs(gain) >= 0.05f) anyGraphicBand = true
                 eqBandsL[i].configurePeaking(sampleRate, freq, gain)
                 eqBandsR[i].configurePeaking(sampleRate, freq, gain)
             }
             val trebleGain = if (graphicEqOn) fx.trebleClarityPercent.coerceIn(0f, 100f) * 0.12f else 0f
+            if (abs(trebleGain) >= 0.05f) anyGraphicBand = true
             trebleClarityL.configureHighShelf(sampleRate, 7000f, trebleGain)
             trebleClarityR.configureHighShelf(sampleRate, 7000f, trebleGain)
         }
+        cachedAnyGraphicBandActive = anyGraphicBand
 
+        var linearPreamp = if (graphicEqOn && abs(fx.preampDb) >= 0.05f) {
+            10.0.pow(fx.preampDb / 20.0).toFloat()
+        } else 1.0f
+
+        var anyDeckEq = false
         if (target == DspTarget.DECK_A || target == DspTarget.DECK_B) {
             val deckEq = if (target == DspTarget.DECK_A) DesktopEqualizerState.deckAEq.value else DesktopEqualizerState.deckBEq.value
             val lowGain = if (deckEq.killLow) -36f else deckEq.lowDb
             val midGain = if (deckEq.killMid) -36f else deckEq.midDb
             val highGain = if (deckEq.killHigh) -36f else deckEq.highDb
+            anyDeckEq = abs(lowGain) >= 0.05f || abs(midGain) >= 0.05f || abs(highGain) >= 0.05f
+            if (abs(deckEq.trimDb) > 0.05f) {
+                linearPreamp *= 10.0.pow(deckEq.trimDb / 20.0).toFloat()
+            }
             deckLowL.configureLowShelf(sampleRate, 130f, lowGain)
             deckLowR.configureLowShelf(sampleRate, 130f, lowGain)
             deckMidL.configurePeaking(sampleRate, 1100f, midGain, 1.0)
@@ -636,6 +688,8 @@ class RealTimeStereoDspChain(
             deckHighL.configureHighShelf(sampleRate, 5500f, highGain)
             deckHighR.configureHighShelf(sampleRate, 5500f, highGain)
         }
+        cachedAnyDeckEqActive = anyDeckEq
+        cachedLinearPreamp = linearPreamp
 
         subBassL.configureLowShelf(sampleRate, 70f, fx.subBassBoostDb)
         subBassR.configureLowShelf(sampleRate, 70f, fx.subBassBoostDb)
@@ -649,6 +703,23 @@ class RealTimeStereoDspChain(
             hpfR.configureHighPass(sampleRate, fx.hpfCutoffHz, fx.hpfResonanceQ)
         }
 
+        val anyFxActive = anyGraphicBand ||
+            anyDeckEq ||
+            abs(linearPreamp - 1.0f) > 0.001f ||
+            (graphicEqOn && fx.subBassBoostDb > 0.05f) ||
+            fx.hpfEnabled ||
+            fx.lpfEnabled ||
+            (fx.distortionEnabled && fx.distortionMix > 0.01f) ||
+            (fx.phaserEnabled && fx.phaserMix > 0.01f) ||
+            (fx.flangerEnabled && fx.flangerMix > 0.01f) ||
+            (fx.chorusEnabled && fx.chorusMix > 0.01f) ||
+            (fx.echoEnabled && fx.echoWetMix > 0.01f) ||
+            (fx.reverbEnabled && fx.reverbWetMix > 0.01f) ||
+            abs(fx.stereoWidth - 1.0f) > 0.02f ||
+            abs(fx.panBalance) > 0.01f ||
+            fx.autoGainNormalization
+
+        cachedFlatBypass = !anyFxActive
         syncedVersion = currentVer
     }
 
@@ -656,28 +727,38 @@ class RealTimeStereoDspChain(
      * Processes an in-place stereo pair `[left, right]` in normalized `-1.0f..1.0f` range.
      */
     fun processStereoFrame(frame: FloatArray) {
-        syncParametersIfNeeded()
-        val fx = DesktopEqualizerState.getFx(target)
+        if (DesktopEqualizerState.version != syncedVersion) {
+            syncParametersIfNeeded()
+        }
+        val fx = cachedFx
         var l = frame[0]
         var r = frame[1]
 
-        // The EQ power switch bypasses EQ-specific preamp as well as the filters.
-        // Keep the independent DJ channel trim available when graphic EQ is off.
-        val graphicEqOn = applyGraphicEq && DesktopEqualizerState.graphicEqEnabled.value
-        var linearPreamp = 10.0.pow((if (graphicEqOn) fx.preampDb else 0f) / 20.0).toFloat()
-        if (target == DspTarget.DECK_A || target == DspTarget.DECK_B) {
-            val deckEq = if (target == DspTarget.DECK_A) DesktopEqualizerState.deckAEq.value else DesktopEqualizerState.deckBEq.value
-            if (abs(deckEq.trimDb) > 0.05f) {
-                linearPreamp *= 10.0.pow(deckEq.trimDb / 20.0).toFloat()
+        // Fast bypass when all EQ and FX stages are flat/inactive
+        if (cachedFlatBypass) {
+            if (applyOutputLimiter) {
+                if (fx.softLimiterEnabled) {
+                    frame[0] = softLimitSample(l)
+                    frame[1] = softLimitSample(r)
+                } else {
+                    frame[0] = l.coerceIn(-1f, 1f)
+                    frame[1] = r.coerceIn(-1f, 1f)
+                }
             }
+            return
+        }
+
+        if (cachedAnyDeckEqActive) {
             l = deckHighL.process(deckMidL.process(deckLowL.process(l)))
             r = deckHighR.process(deckMidR.process(deckLowR.process(r)))
         }
-        l *= linearPreamp
-        r *= linearPreamp
+        if (abs(cachedLinearPreamp - 1.0f) > 0.001f) {
+            l *= cachedLinearPreamp
+            r *= cachedLinearPreamp
+        }
 
         // 10-Band Peaking Graphic EQ
-        if (applyGraphicEq && DesktopEqualizerState.graphicEqEnabled.value) {
+        if (cachedAnyGraphicBandActive) {
             for (i in eqBandsL.indices) {
                 l = eqBandsL[i].process(l)
                 r = eqBandsR[i].process(r)
@@ -687,7 +768,7 @@ class RealTimeStereoDspChain(
         }
 
         // Sub-Bass Enhancement
-        if (graphicEqOn && fx.subBassBoostDb > 0.05f) {
+        if (cachedGraphicEqOn && fx.subBassBoostDb > 0.05f) {
             l = subBassL.process(l)
             r = subBassR.process(r)
         }

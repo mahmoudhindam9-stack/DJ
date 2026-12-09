@@ -60,6 +60,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
@@ -109,8 +110,12 @@ object RadioBrowserRepository {
         val country = countryCode?.trim()?.uppercase(Locale.ROOT).orEmpty()
         val useWorldTopVotes = country.isBlank() && query.isBlank()
         val path = if (useWorldTopVotes) "/json/stations/topvote" else "/json/stations/search"
+        val allowExtendedCodecs = DesktopAudioEngine.isFfmpegAvailable()
         val params = buildString {
-            append("hidebroken=true&lastcheckok=1&order=votes&reverse=true&limit=100&codec=MP3&hls=false")
+            append("hidebroken=true&lastcheckok=1&order=votes&reverse=true&limit=120")
+            if (!allowExtendedCodecs) {
+                append("&codec=MP3&hls=false")
+            }
             if (country.isNotBlank()) append("&countrycode=").append(URLEncoder.encode(country, Charsets.UTF_8.name()))
             if (query.isNotBlank()) append("&name=").append(URLEncoder.encode(query.trim(), Charsets.UTF_8.name()))
         }
@@ -123,7 +128,7 @@ object RadioBrowserRepository {
                     connectTimeout = 8_000
                     readTimeout = 12_000
                     instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "DJ-Linux-Radio/4.1.2")
+                    setRequestProperty("User-Agent", "DJ-Linux-Radio/4.1.5")
                     setRequestProperty("Accept", "application/json")
                 }
             } catch (error: Exception) {
@@ -138,7 +143,8 @@ object RadioBrowserRepository {
                     continue
                 }
                 val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                return@withContext parseStationsJson(body)
+                val parsed = parseStationsJson(body, allowExtendedCodecs = allowExtendedCodecs)
+                if (parsed.isNotEmpty()) return@withContext parsed
             } catch (error: Exception) {
                 lastError = error
             } finally {
@@ -148,14 +154,23 @@ object RadioBrowserRepository {
         throw lastError ?: IOException("No Radio Browser directory server is available")
     }
 
-    internal fun parseStationsJson(jsonText: String): List<RadioStation> {
+    internal fun parseStationsJson(
+        jsonText: String,
+        allowExtendedCodecs: Boolean = false
+    ): List<RadioStation> {
         val json = JSONArray(jsonText)
+        val javaSoundCodecs = setOf("MP3", "MPEG", "OGG", "VORBIS", "FLAC")
+        val ffmpegCodecs = javaSoundCodecs + setOf("AAC", "AAC+", "MP4", "OPUS", "M4A", "UNKNOWN")
+        val allowedCodecs = if (allowExtendedCodecs) ffmpegCodecs else javaSoundCodecs
+
         val parsed = buildList {
             for (index in 0 until json.length()) {
                 val item = json.optJSONObject(index) ?: continue
                 val codec = item.optString("codec").trim().uppercase(Locale.ROOT)
-                val isHls = item.optBoolean("hls", false)
-                if (isHls || (codec.isNotBlank() && codec !in setOf("MP3", "MPEG", "OGG", "VORBIS", "FLAC"))) continue
+                val isHls = item.optBoolean("hls", false) || item.optInt("hls", 0) == 1
+                if (!allowExtendedCodecs && isHls) continue
+                if (codec.isNotBlank() && codec !in allowedCodecs) continue
+
                 val resolved = item.optString("url_resolved").trim()
                 val raw = item.optString("url").trim()
                 val urls = listOf(resolved, raw)
@@ -168,14 +183,23 @@ object RadioBrowserRepository {
                         name = item.optString("name").trim().ifBlank { "Radio station" },
                         streamUrls = urls,
                         tags = item.optString("tags").trim(),
-                        codec = codec,
+                        codec = if (isHls && codec.isNotBlank()) "$codec/HLS" else codec,
                         bitrate = item.optInt("bitrate", 0).coerceAtLeast(0),
                         countryCode = item.optString("countrycode").trim().uppercase(Locale.ROOT)
                     )
                 )
             }
         }
-        return deduplicateRadioStations(parsed)
+        // Prefer direct MP3/OGG/FLAC streams first for instant startup, then AAC/HLS
+        return deduplicateRadioStations(parsed).sortedByDescending { station ->
+            val c = station.codec.uppercase(Locale.ROOT)
+            when {
+                c == "MP3" || c == "MPEG" -> 3
+                c in setOf("OGG", "VORBIS", "FLAC") -> 2
+                c.startsWith("AAC") && !c.contains("HLS") -> 1
+                else -> 0
+            }
+        }
     }
 
     internal fun deduplicateRadioStations(input: List<RadioStation>): List<RadioStation> {
@@ -209,29 +233,74 @@ object RadioFavoritesStore {
     }
 }
 
-private suspend fun resolveRadioPlaylistUrl(url: String): String = withContext(Dispatchers.IO) {
-    val extension = url.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase(Locale.ROOT)
-    if (extension !in setOf("m3u", "pls")) return@withContext url
+/**
+ * Follows cross-protocol HTTP <-> HTTPS redirects, unwraps M3U/PLS/XSPF playlists
+ * (by both extension and Content-Type), and falls back across all candidate station URLs.
+ */
+internal suspend fun resolvePlayableRadioStreamUrl(candidateUrls: List<String>): String = withContext(Dispatchers.IO) {
+    val cleaned = candidateUrls.map { it.trim() }.filter {
+        it.startsWith("http://", true) || it.startsWith("https://", true)
+    }.distinct()
+    if (cleaned.isEmpty()) throw IOException("No stream URL available for this radio station")
 
-    runCatching {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 8_000
-            readTimeout = 10_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "DJ-Linux-Radio/4.1.2")
+    var lastUrl = cleaned.first()
+    for (candidate in cleaned) {
+        lastUrl = candidate
+        val resolved = runCatching { resolveSingleRadioUrl(candidate) }.getOrNull()
+        if (!resolved.isNullOrBlank()) return@withContext resolved
+    }
+    lastUrl
+}
+
+private fun resolveSingleRadioUrl(startUrl: String, depth: Int = 0): String? {
+    if (depth > 2) return startUrl
+    var currentUrl = startUrl
+    var redirects = 0
+    while (redirects <= 6) {
+        val connection = (URI.create(currentUrl).toURL().openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 7_000
+            readTimeout = 8_000
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", "DJ-Linux-Radio/4.1.5")
+            setRequestProperty("Icy-MetaData", "0")
+            setRequestProperty("Accept", "audio/*,*/*")
         }
         try {
-            val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val direct = body.lineSequence().map { it.trim() }
-                .firstOrNull { it.startsWith("http://", true) || it.startsWith("https://", true) }
-            direct ?: body.lineSequence()
-                .map { it.substringAfter('=', "").trim() }
-                .firstOrNull { it.startsWith("http://", true) || it.startsWith("https://", true) }
-                ?: url
+            val code = connection.responseCode
+            if (code in setOf(301, 302, 303, 307, 308)) {
+                val location = connection.getHeaderField("Location")?.trim().orEmpty()
+                if (location.isBlank()) return null
+                currentUrl = URI.create(currentUrl).resolve(location).toString()
+                redirects++
+                continue
+            }
+            if (code !in 200..299) return null
+
+            val contentType = connection.contentType.orEmpty().lowercase(Locale.ROOT)
+            val ext = currentUrl.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase(Locale.ROOT)
+            val isPlaylist = ext in setOf("m3u", "pls", "xspf") ||
+                contentType.contains("audio/x-mpegurl") ||
+                contentType.contains("audio/mpegurl") ||
+                contentType.contains("audio/x-scpls") ||
+                contentType.contains("application/pls") ||
+                contentType.contains("application/xspf")
+
+            if (isPlaylist) {
+                val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    val chars = CharArray(8192)
+                    val read = reader.read(chars)
+                    if (read > 0) String(chars, 0, read) else ""
+                }
+                val nested = extractFirstStreamUrlFromPlaylistText(body) ?: return null
+                return resolveSingleRadioUrl(nested, depth + 1) ?: nested
+            }
+            return currentUrl
         } finally {
             connection.disconnect()
         }
-    }.getOrDefault(url)
+    }
+    return currentUrl
 }
 
 @Composable
@@ -508,16 +577,16 @@ fun EnhancedRadioPage(
                                     Button(
                                         onClick = {
                                             if (isStationPlaying) onStop()
-                                            else if (isCurrent) onPlayStation(track, sortedStations.map { it.toDesktopTrack() })
                                             else scope.launch {
                                                 loadingStationId = station.id
                                                 failedStationId = null
+                                                error = ""
                                                 try {
-                                                    val resolvedUrl = resolveRadioPlaylistUrl(station.streamUrls.first())
+                                                    val resolvedUrl = resolvePlayableRadioStreamUrl(station.streamUrls)
                                                     onPlayStation(station.toDesktopTrack(resolvedUrl), sortedStations.map { it.toDesktopTrack() })
                                                 } catch (exception: Exception) {
                                                     failedStationId = station.id
-                                                    error = exception.message ?: "Could not resolve this station stream"
+                                                    error = exception.message ?: if (isArabic) "تعذّر تشغيل رابط هذه الإذاعة" else "Could not resolve this station stream"
                                                 } finally {
                                                     loadingStationId = null
                                                 }

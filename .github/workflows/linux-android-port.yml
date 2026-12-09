@@ -94,15 +94,22 @@ jobs:
             exit 1
           fi
           APP_LAUNCHER="${APP_LAUNCHER#"$PACKAGE_ROOT"}"
-          python3 - "$PACKAGE_ROOT/DEBIAN/postinst" "$PACKAGE_ROOT/DEBIAN/prerm" "$APP_LAUNCHER" <<'PY'
+          python3 - "$PACKAGE_ROOT/DEBIAN/control" "$PACKAGE_ROOT/DEBIAN/postinst" "$PACKAGE_ROOT/DEBIAN/prerm" "$APP_LAUNCHER" <<'PY'
           from pathlib import Path
           import shlex
           import sys
 
-          postinst = Path(sys.argv[1])
-          prerm = Path(sys.argv[2])
-          launcher = sys.argv[3]
-          marker = "# Provide a stable launcher command for FydeOS/Crostini."
+          control = Path(sys.argv[1])
+          postinst = Path(sys.argv[2])
+          prerm = Path(sys.argv[3])
+          launcher = sys.argv[4]
+          marker = "# Provide a self-update-aware launcher command for Linux/FydeOS/Crostini."
+
+          if control.exists():
+              ctrl_text = control.read_text()
+              if "Recommends:" not in ctrl_text:
+                  ctrl_text = ctrl_text.rstrip() + "\nRecommends: ffmpeg\n"
+                  control.write_text(ctrl_text)
 
           def insert_before_exit(script: Path, lines_to_add: list[str], marker_text: str) -> None:
               if not script.exists():
@@ -120,7 +127,16 @@ jobs:
               [
                   marker,
                   "mkdir -p /usr/local/bin",
-                  f"ln -sfn {shlex.quote(launcher)} /usr/local/bin/dj-desktop-android-port",
+                  "rm -f /usr/local/bin/dj-desktop-android-port",
+                  "cat > /usr/local/bin/dj-desktop-android-port <<'EOF'",
+                  "#!/bin/sh",
+                  'USER_LAUNCHER="$HOME/.local/share/dj-desktop-studio/current/bin/dj-desktop-android-port"',
+                  'if [ -x "$USER_LAUNCHER" ]; then',
+                  '  exec "$USER_LAUNCHER" "$@"',
+                  "fi",
+                  f'exec {shlex.quote(launcher)} "$@"',
+                  "EOF",
+                  "chmod 0755 /usr/local/bin/dj-desktop-android-port",
               ],
               marker,
           )

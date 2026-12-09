@@ -15,6 +15,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -76,6 +78,8 @@ data class LinuxUpdaterUiState(
     val autoDownloadEnabled: Boolean = true,
     val autoInstallEnabled: Boolean = true,
     val restartRequired: Boolean = false,
+    val autoRestartExecutablePath: String? = null,
+    val installedInUserSpace: Boolean = false,
     val phase: LinuxUpdaterPhase = LinuxUpdaterPhase.IDLE,
     val availableRelease: LinuxReleaseInfo? = null,
     val downloadProgress: Float = 0f,
@@ -101,11 +105,21 @@ class LinuxAutoUpdater(
                     properties.load(it)
                 }
                 properties.getProperty("version")?.takeIf { it.isNotBlank() }
-            }.getOrNull() ?: "4.1.2.0"
+            }.getOrNull() ?: "4.1.5.0"
         }
         const val GITHUB_REPO = "mahmoudhindam9-stack/DJ"
         const val RELEASES_API_URL = "https://api.github.com/repos/$GITHUB_REPO/releases?per_page=25"
-        private const val PERIODIC_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L // 6 hours
+        private const val PERIODIC_CHECK_INTERVAL_MS = 30L * 60L * 1000L // 30 minutes
+
+        fun resolveActiveLauncherExecutable(appDataDir: File): File? {
+            val userCurrent = File(appDataDir, "current/bin/dj-desktop-android-port")
+            if (userCurrent.isFile && userCurrent.canExecute()) return userCurrent
+            val localBin = File("/usr/local/bin/dj-desktop-android-port")
+            if (localBin.isFile && localBin.canExecute()) return localBin
+            val optBin = File("/opt/dj-desktop-android-port/bin/dj-desktop-android-port")
+            if (optBin.isFile && optBin.canExecute()) return optBin
+            return null
+        }
 
         fun detectHostDebianArch(): String {
             val arch = System.getProperty("os.arch", "amd64").lowercase(Locale.ROOT)
@@ -411,7 +425,7 @@ class LinuxAutoUpdater(
                         statusMessageEn = "New Linux release available: v${latest.cleanVersion} (${latest.primaryAsset.name})",
                         statusMessageAr = "يتوفر تحديث جديد لنسخة Linux: الإصدار v${latest.cleanVersion}"
                     )
-                    if (_state.value.autoDownloadEnabled && !isManual) {
+                    if (_state.value.autoDownloadEnabled) {
                         downloadAvailableUpdate(installWhenVerified = _state.value.autoInstallEnabled)
                     }
                 } else {
@@ -584,6 +598,42 @@ class LinuxAutoUpdater(
                 return@launch
             }
 
+            // Primary automatic install: zero-password atomic user-space extraction via dpkg-deb -x.
+            // Works seamlessly on Ubuntu, Debian, FydeOS, and Crostini without PolicyKit/sudo prompts.
+            _state.value = _state.value.copy(
+                phase = LinuxUpdaterPhase.INSTALLING,
+                statusMessageEn = "Installing DJ Linux v${release.cleanVersion} automatically...",
+                statusMessageAr = "جارٍ تثبيت تحديث DJ Linux v${release.cleanVersion} تلقائياً..."
+            )
+            val userSpaceLauncher = withContext(Dispatchers.IO) {
+                installDebToUserSpace(pkgFile, release)
+            }
+            if (userSpaceLauncher != null) {
+                // Best-effort non-blocking system package sync only if passwordless sudo is configured
+                scope.launch {
+                    runCatching {
+                        val checkSudo = ProcessBuilder("sudo", "-n", "true")
+                            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                            .redirectError(ProcessBuilder.Redirect.DISCARD)
+                            .start()
+                        if (checkSudo.waitFor(2, TimeUnit.SECONDS) && checkSudo.exitValue() == 0) {
+                            ProcessBuilder("sudo", "-n", "apt-get", "install", "-y", "--allow-downgrades", pkgFile.absolutePath)
+                                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                                .start()
+                                .waitFor(75, TimeUnit.SECONDS)
+                        }
+                    }
+                }
+                markUpdateInstalled(
+                    release = release,
+                    sha256 = currentHash,
+                    userSpaceLauncher = userSpaceLauncher
+                )
+                return@launch
+            }
+
+            // Fallback path when dpkg-deb is unavailable: PolicyKit / interactive sudo terminal
             val installedWithPkexec = withContext(Dispatchers.IO) {
                 runCatching {
                     val installLog = File(updatesDir, "install-${release.cleanVersion}.log")
@@ -601,11 +651,10 @@ class LinuxAutoUpdater(
             }
 
             if (installedWithPkexec) {
-                markUpdateInstalled(release, currentHash)
+                markUpdateInstalled(release, currentHash, userSpaceLauncher = null)
                 return@launch
             }
 
-            // FydeOS/Crostini may not have a PolicyKit agent. Request sudo in an interactive terminal.
             val markerFile = File(updatesDir, "installed-${release.cleanVersion}.marker")
             markerFile.delete()
             val scriptFile = createInteractiveInstallScript(pkgFile, markerFile, release, currentHash)
@@ -625,7 +674,7 @@ class LinuxAutoUpdater(
                 }
                 val expectedMarker = "${release.cleanVersion}|$currentHash"
                 if (markerContent == expectedMarker) {
-                    markUpdateInstalled(release, currentHash)
+                    markUpdateInstalled(release, currentHash, userSpaceLauncher = null)
                 } else {
                     _state.value = _state.value.copy(
                         phase = LinuxUpdaterPhase.READY_TO_INSTALL,
@@ -645,6 +694,132 @@ class LinuxAutoUpdater(
                     statusMessageAr = "نجح التنزيل والتحقق من SHA-256، لكن لم أجد تطبيق طرفية لطلب كلمة المرور. نفّذ الأمر الظاهر في طرفية Linux."
                 )
                 runCatching { ProcessBuilder("xdg-open", pkgFile.absolutePath).start() }
+            }
+        }
+    }
+
+    private fun installDebToUserSpace(pkgFile: File, release: LinuxReleaseInfo): File? {
+        return runCatching {
+            val baseDir = libraryStore.getAppDataDirectory()
+            val releasesDir = File(baseDir, "releases").apply { mkdirs() }
+            val safeVer = release.cleanVersion.replace(Regex("[^0-9A-Za-z._-]"), "_")
+            val stagingDir = File(releasesDir, "v$safeVer")
+            if (stagingDir.exists()) stagingDir.deleteRecursively()
+            stagingDir.mkdirs()
+
+            val extractLog = File(updatesDir, "extract-$safeVer.log")
+            val process = ProcessBuilder("dpkg-deb", "-x", pkgFile.absolutePath, stagingDir.absolutePath)
+                .redirectOutput(extractLog)
+                .redirectErrorStream(true)
+                .start()
+            val completed = process.waitFor(90, TimeUnit.SECONDS)
+            if (!completed || process.exitValue() != 0) {
+                runCatching { process.destroyForcibly() }
+                stagingDir.deleteRecursively()
+                return null
+            }
+
+            val launcher = stageExtractedAppDirectory(
+                extractedRoot = stagingDir,
+                releaseVersion = release.cleanVersion,
+                baseDataDir = baseDir
+            )
+            if (launcher == null) {
+                stagingDir.deleteRecursively()
+                return null
+            }
+            installUserDesktopEntryAndWrapper(launcher, release.cleanVersion)
+            cleanupOldUserSpaceReleases(releasesDir, keepDirName = stagingDir.name)
+            launcher
+        }.getOrNull()
+    }
+
+    internal fun stageExtractedAppDirectory(
+        extractedRoot: File,
+        releaseVersion: String,
+        baseDataDir: File = libraryStore.getAppDataDirectory()
+    ): File? {
+        val candidateLauncher = listOf(
+            File(extractedRoot, "opt/dj-desktop-android-port/bin/dj-desktop-android-port")
+        ).firstOrNull { it.isFile } ?: extractedRoot.walkTopDown().maxDepth(6).firstOrNull { file ->
+            file.isFile && file.name == "dj-desktop-android-port" && file.parentFile?.name == "bin"
+        } ?: return null
+
+        candidateLauncher.setExecutable(true, false)
+        // Ensure bundled JVM binaries inside runtime/bin also retain execute permissions
+        val appRootDir = candidateLauncher.parentFile?.parentFile ?: return null
+        File(appRootDir, "lib/runtime/bin").listFiles()?.forEach { it.setExecutable(true, false) }
+
+        val currentLink = File(baseDataDir, "current").toPath()
+        val previousLink = File(baseDataDir, "previous").toPath()
+        val tempLink = File(baseDataDir, "current.next.${System.currentTimeMillis()}").toPath()
+
+        runCatching {
+            if (Files.isSymbolicLink(currentLink)) {
+                val oldTarget = Files.readSymbolicLink(currentLink)
+                val tempPrev = File(baseDataDir, "previous.next.${System.currentTimeMillis()}").toPath()
+                Files.createSymbolicLink(tempPrev, oldTarget)
+                Files.move(tempPrev, previousLink, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            }
+        }
+
+        Files.createSymbolicLink(tempLink, appRootDir.toPath().toAbsolutePath())
+        try {
+            Files.move(tempLink, currentLink, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: Exception) {
+            Files.deleteIfExists(currentLink)
+            Files.move(tempLink, currentLink, StandardCopyOption.REPLACE_EXISTING)
+        }
+
+        val activeLauncher = File(baseDataDir, "current/bin/dj-desktop-android-port")
+        return if (activeLauncher.isFile && activeLauncher.canExecute()) activeLauncher else candidateLauncher
+    }
+
+    private fun installUserDesktopEntryAndWrapper(launcher: File, version: String) {
+        val userHome = System.getProperty("user.home").orEmpty()
+        if (userHome.isBlank()) return
+
+        // Update ~/.local/share/applications override so desktop app menus launch the updated version
+        runCatching {
+            val appsDir = File(userHome, ".local/share/applications").apply { mkdirs() }
+            val desktopFile = File(appsDir, "dj-desktop-android-port.desktop")
+            val iconCandidate = File(launcher.parentFile?.parentFile, "lib/dj-desktop-android-port.png")
+            val iconLine = if (iconCandidate.isFile) "Icon=${iconCandidate.absolutePath}" else "Icon=audio-x-generic"
+            val desktopContent = """
+                [Desktop Entry]
+                Type=Application
+                Name=DJ Desktop Studio Linux Pro
+                Comment=DJ Desktop Studio v$version
+                Exec=${launcher.absolutePath}
+                $iconLine
+                Terminal=false
+                Categories=AudioVideo;Audio;Player;
+                StartupNotify=true
+            """.trimIndent() + "\n"
+            desktopFile.writeText(desktopContent, Charsets.UTF_8)
+        }
+
+        // Update ~/.local/bin wrapper if used in user PATH
+        runCatching {
+            val localBin = File(userHome, ".local/bin").apply { mkdirs() }
+            val wrapper = File(localBin, "dj-desktop-android-port")
+            wrapper.writeText("#!/bin/sh\nexec ${shellQuote(launcher.absolutePath)} \"\$@\"\n", Charsets.UTF_8)
+            wrapper.setExecutable(true, false)
+        }
+    }
+
+    private fun cleanupOldUserSpaceReleases(releasesDir: File, keepDirName: String) {
+        runCatching {
+            val prevTarget = runCatching {
+                val p = File(releasesDir.parentFile, "previous").toPath()
+                if (Files.isSymbolicLink(p)) Files.readSymbolicLink(p).toAbsolutePath().toString() else ""
+            }.getOrDefault("")
+            releasesDir.listFiles()?.filter { it.isDirectory }?.forEach { dir ->
+                val isCurrent = dir.name == keepDirName
+                val isPrevious = prevTarget.isNotBlank() && prevTarget.startsWith(dir.absolutePath)
+                if (!isCurrent && !isPrevious) {
+                    dir.deleteRecursively()
+                }
             }
         }
     }
@@ -707,26 +882,66 @@ class LinuxAutoUpdater(
         return false
     }
 
-    private fun markUpdateInstalled(release: LinuxReleaseInfo, sha256: String) {
+    private fun markUpdateInstalled(
+        release: LinuxReleaseInfo,
+        sha256: String,
+        userSpaceLauncher: File? = null
+    ) {
         val previousVersion = currentVersion
         recordUpdateHistoryEntry(
             fromVersion = previousVersion,
             toVersion = release.cleanVersion,
-            status = "Installed",
+            status = if (userSpaceLauncher != null) "Auto-Installed" else "Installed",
             sha256Short = sha256.take(12)
         )
+        runCatching {
+            File(updatesDir, "installed-${release.cleanVersion}.marker")
+                .writeText("${release.cleanVersion}|$sha256\n", Charsets.UTF_8)
+        }
         currentVersion = release.cleanVersion
+        val launcherPath = userSpaceLauncher?.absolutePath
+            ?: resolveActiveLauncherExecutable(libraryStore.getAppDataDirectory())?.absolutePath
+
         _state.value = _state.value.copy(
             currentVersion = release.cleanVersion,
             phase = LinuxUpdaterPhase.UP_TO_DATE,
             restartRequired = true,
+            installedInUserSpace = userSpaceLauncher != null,
             history = loadUpdateHistory(),
-            statusMessageEn = "DJ Linux v${release.cleanVersion} is installed. Restart the app to load the new version.",
-            statusMessageAr = "تم تثبيت DJ Linux v${release.cleanVersion}. أعد تشغيل البرنامج لتشغيل الإصدار الجديد."
+            statusMessageEn = if (launcherPath != null && _state.value.autoInstallEnabled) {
+                "DJ Linux v${release.cleanVersion} installed! Restarting automatically..."
+            } else {
+                "DJ Linux v${release.cleanVersion} is installed. Restart the app to load the new version."
+            },
+            statusMessageAr = if (launcherPath != null && _state.value.autoInstallEnabled) {
+                "تم تثبيت DJ Linux v${release.cleanVersion} بنجاح! جارٍ إعادة التشغيل تلقائياً..."
+            } else {
+                "تم تثبيت DJ Linux v${release.cleanVersion}. أعد تشغيل البرنامج لتشغيل الإصدار الجديد."
+            }
         )
+
+        if (launcherPath != null && _state.value.autoInstallEnabled) {
+            scope.launch {
+                delay(1_500L)
+                _state.value = _state.value.copy(autoRestartExecutablePath = launcherPath)
+            }
+        }
     }
 
     fun rollbackFromBackup(): Boolean {
+        // Also roll back user-space symlink if a previous release exists
+        runCatching {
+            val baseDir = libraryStore.getAppDataDirectory()
+            val currentLink = File(baseDir, "current").toPath()
+            val previousLink = File(baseDir, "previous").toPath()
+            if (Files.isSymbolicLink(previousLink)) {
+                val prevTarget = Files.readSymbolicLink(previousLink)
+                val tempLink = File(baseDir, "current.rollback.${System.currentTimeMillis()}").toPath()
+                Files.createSymbolicLink(tempLink, prevTarget)
+                Files.move(tempLink, currentLink, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            }
+        }
+
         val latestBackup = backupsDir.listFiles()
             ?.filter { it.isFile && it.name.endsWith(".json") }
             ?.maxByOrNull { it.lastModified() }
