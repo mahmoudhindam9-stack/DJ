@@ -523,7 +523,8 @@ class DspBiquadFilter {
 class RealTimeStereoDspChain(
     private val sampleRate: Float,
     private val target: DspTarget,
-    private val applyGraphicEq: Boolean = true
+    private val applyGraphicEq: Boolean = true,
+    private val applyOutputLimiter: Boolean = true
 ) {
     private var syncedVersion = -1L
 
@@ -879,13 +880,16 @@ class RealTimeStereoDspChain(
             }
         }
 
-        // Master Soft-Knee Brickwall Limiter
-        if (fx.softLimiterEnabled) {
-            l = softLimitSample(l)
-            r = softLimitSample(r)
-        } else {
-            l = l.coerceIn(-1f, 1f)
-            r = r.coerceIn(-1f, 1f)
+        // Output limiting belongs on the final master stage only. Applying
+        // one limiter on each deck and another on the master compresses peaks twice.
+        if (applyOutputLimiter) {
+            if (fx.softLimiterEnabled) {
+                l = softLimitSample(l)
+                r = softLimitSample(r)
+            } else {
+                l = l.coerceIn(-1f, 1f)
+                r = r.coerceIn(-1f, 1f)
+            }
         }
 
         frame[0] = l
