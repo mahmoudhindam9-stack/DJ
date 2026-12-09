@@ -261,4 +261,17 @@ class DesktopLibraryTest {
         }
     }
 
+
+    @Test
+    fun audiusParserReadsOfficialDataArrayAndBuildsStreamUrl() {
+        val json = """
+            {"data":[{"id":"track-123","title":"Afrobeat at Sunset","genre":"Afrobeats","duration":188,"user":{"name":"DJ Example"}}]}
+        """.trimIndent()
+        val tracks = LinuxUnifiedOnlineMusicEngine().parseAudiusTracksJsonForTest(json)
+        assertEquals(1, tracks.size)
+        assertEquals("Afrobeat at Sunset", tracks.single().title)
+        assertEquals("DJ Example", tracks.single().artist)
+        assertTrue(tracks.single().streamUrl.contains("/v1/tracks/track-123/stream"))
+    }
+
 }

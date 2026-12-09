@@ -110,7 +110,7 @@ object RadioBrowserRepository {
         val useWorldTopVotes = country.isBlank() && query.isBlank()
         val path = if (useWorldTopVotes) "/json/stations/topvote" else "/json/stations/search"
         val params = buildString {
-            append("hidebroken=true&lastcheckok=1&order=votes&reverse=true&limit=100")
+            append("hidebroken=true&lastcheckok=1&order=votes&reverse=true&limit=100&codec=MP3&hls=false")
             if (country.isNotBlank()) append("&countrycode=").append(URLEncoder.encode(country, Charsets.UTF_8.name()))
             if (query.isNotBlank()) append("&name=").append(URLEncoder.encode(query.trim(), Charsets.UTF_8.name()))
         }
@@ -153,6 +153,9 @@ object RadioBrowserRepository {
         val parsed = buildList {
             for (index in 0 until json.length()) {
                 val item = json.optJSONObject(index) ?: continue
+                val codec = item.optString("codec").trim().uppercase(Locale.ROOT)
+                val isHls = item.optBoolean("hls", false)
+                if (isHls || (codec.isNotBlank() && codec !in setOf("MP3", "MPEG", "OGG", "VORBIS", "FLAC"))) continue
                 val resolved = item.optString("url_resolved").trim()
                 val raw = item.optString("url").trim()
                 val urls = listOf(resolved, raw)
@@ -165,7 +168,7 @@ object RadioBrowserRepository {
                         name = item.optString("name").trim().ifBlank { "Radio station" },
                         streamUrls = urls,
                         tags = item.optString("tags").trim(),
-                        codec = item.optString("codec").trim().uppercase(Locale.ROOT),
+                        codec = codec,
                         bitrate = item.optInt("bitrate", 0).coerceAtLeast(0),
                         countryCode = item.optString("countrycode").trim().uppercase(Locale.ROOT)
                     )

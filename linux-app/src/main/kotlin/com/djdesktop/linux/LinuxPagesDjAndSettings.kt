@@ -29,6 +29,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -793,108 +796,163 @@ fun EnhancedQuranPage(
     onPlayTrack: (DesktopTrack) -> Unit,
     onSendToDeckA: (DesktopTrack) -> Unit
 ) {
-    var selectedReciter by remember { mutableStateOf(LinuxQuranAndRadioCatalog.reciters.first()) }
-    var customUrl by remember { mutableStateOf("https://server8.mp3quran.net/afs/001.mp3") }
-    var customTitle by remember { mutableStateOf("سورة الفاتحة - مشاري العفاسي") }
+    val scope = rememberCoroutineScope()
+    var reciters by remember { mutableStateOf<List<Mp3QuranReciter>>(emptyList()) }
+    var selectedReciter by remember { mutableStateOf<Mp3QuranReciter?>(null) }
+    var recitations by remember { mutableStateOf<List<Mp3QuranRecitation>>(emptyList()) }
+    var selectedRecitation by remember { mutableStateOf<Mp3QuranRecitation?>(null) }
+    var loadingReciters by remember { mutableStateOf(false) }
+    var loadingRecitations by remember { mutableStateOf(false) }
+    var loadingSurah by remember { mutableStateOf(0) }
+    var status by remember { mutableStateOf("") }
+    var customUrl by remember { mutableStateOf("") }
+    var customTitle by remember { mutableStateOf("") }
 
-    Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    LaunchedEffect(Unit) {
+        loadingReciters = true
+        status = if (isArabic) "جارٍ تحميل فهرس القراء من MP3Quran..." else "Loading the MP3Quran catalogue..."
+        try {
+            val loaded = withContext(Dispatchers.IO) { Mp3QuranApiRepository.loadReciters() }
+            reciters = loaded
+            selectedReciter = loaded.firstOrNull { it.code == "mahmoud-husary" } ?: loaded.firstOrNull()
+            status = if (loaded.isEmpty()) {
+                if (isArabic) "لم يرجع دليل القراء أي نتائج." else "The reciter catalogue returned no results."
+            } else ""
+        } catch (error: Exception) {
+            status = if (isArabic) "تعذّر تحميل فهرس القراء: ${error.message}" else "Could not load reciters: ${error.message}"
+        } finally {
+            loadingReciters = false
+        }
+    }
+
+    LaunchedEffect(selectedReciter?.code) {
+        val reciter = selectedReciter ?: return@LaunchedEffect
+        loadingRecitations = true
+        selectedRecitation = null
+        try {
+            val available = withContext(Dispatchers.IO) { Mp3QuranApiRepository.loadRecitations(reciter.code) }
+            recitations = available
+            selectedRecitation = available.firstOrNull { it.style.equals("murattal", true) } ?: available.firstOrNull()
+            status = if (available.isEmpty()) {
+                if (isArabic) "لا توجد تسجيلات متاحة لهذا القارئ." else "No recitations are available for this reciter."
+            } else ""
+        } catch (error: Exception) {
+            recitations = emptyList()
+            status = if (isArabic) "تعذّر تحميل الروايات: ${error.message}" else "Could not load recitations: ${error.message}"
+        } finally {
+            loadingRecitations = false
+        }
+    }
+
+    fun playSurah(surah: QuranSurahEntry, toDeck: Boolean) {
+        val reciter = selectedReciter ?: return
+        val recitation = selectedRecitation ?: return
+        scope.launch {
+            loadingSurah = surah.number
+            status = if (isArabic) "جارٍ تجهيز سورة ${surah.nameAr}..." else "Preparing ${surah.nameEn}..."
+            try {
+                val track = withContext(Dispatchers.IO) {
+                    Mp3QuranApiRepository.buildSurahTrack(reciter, recitation, surah)
+                }
+                if (toDeck) onSendToDeckA(track) else onPlayTrack(track)
+                status = if (isArabic) "تم تجهيز ${surah.nameAr}" else "Ready: ${surah.nameEn}"
+            } catch (error: Exception) {
+                status = if (isArabic) "تعذّر الحصول على رابط التلاوة: ${error.message}" else "Could not resolve recitation: ${error.message}"
+            } finally {
+                loadingSurah = 0
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Text(
-            if (isArabic) "القرآن الكريم — فهرس القراء والسور المباشر" else "Holy Quran — Reciters & Surahs Catalogue",
+            if (isArabic) "القرآن الكريم — فهرس القراء والسور المباشر" else "Holy Quran — Reciters & Surahs",
             fontSize = 22.sp,
             fontWeight = FontWeight.Black
         )
         Text(
-            if (isArabic) "اختر القارئ والسورة للاستماع المباشر بجودة عالية"
-            else "Choose a reciter and surah for direct high-quality recitation streaming",
+            if (isArabic) "روابط التلاوة الأصلية من MP3Quran API بدل الروابط الثابتة القديمة"
+            else "Direct recitation URLs from the MP3Quran API instead of old hard-coded links",
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-
-        // Reciter Selector Chips
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            LinuxQuranAndRadioCatalog.reciters.forEach { reciter ->
+        if (loadingReciters || loadingRecitations || loadingSurah != 0) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (status.isNotBlank()) {
+            Text(status, color = if (status.contains("تعذّر") || status.contains("Could not")) MaterialTheme.colorScheme.error else accentColor, fontSize = 11.sp)
+        }
+        Text(if (isArabic) "القارئ" else "RECITER", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = accentColor)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            reciters.forEach { reciter ->
                 FilterChip(
-                    selected = selectedReciter.id == reciter.id,
+                    selected = selectedReciter?.code == reciter.code,
                     onClick = { selectedReciter = reciter },
-                    label = { Text(if (isArabic) reciter.nameAr else reciter.nameEn, fontSize = 11.sp) }
+                    enabled = !loadingReciters && !loadingRecitations,
+                    label = { Text(if (isArabic) reciter.nameAr else reciter.nameEn, fontSize = 10.sp) }
                 )
             }
         }
-
-        // Surahs List + Direct Stream Input
+        Text(if (isArabic) "الرواية / نوع التسجيل" else "RECITATION / STYLE", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = accentColor)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            recitations.forEach { recitation ->
+                FilterChip(
+                    selected = selectedRecitation?.code == recitation.code,
+                    onClick = { selectedRecitation = recitation },
+                    label = { Text(recitation.label, fontSize = 10.sp) }
+                )
+            }
+        }
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Surface(color = panelColor, shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1.4f).fillMaxHeight()) {
                 LazyColumn(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(LinuxQuranAndRadioCatalog.popularSurahs) { surah ->
-                        val track = LinuxQuranAndRadioCatalog.buildSurahTrack(selectedReciter, surah)
+                    items(LinuxQuranAndRadioCatalog.popularSurahs, key = { it.number }) { surah ->
                         Surface(color = panelRaisedColor, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("${surah.number}. ${surah.nameAr} (${surah.nameEn})", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    Text(if (isArabic) selectedReciter.nameAr else selectedReciter.nameEn, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("${surah.number}. ${surah.nameAr} (${surah.nameEn})", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text("${selectedReciter?.nameAr.orEmpty()} • ${selectedRecitation?.label.orEmpty()}",
+                                        fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Button(onClick = { onPlayTrack(track) }) {
-                                        Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(if (isArabic) "تشغيل" else "Play", fontSize = 11.sp)
-                                    }
-                                    OutlinedButton(onClick = { onSendToDeckA(track) }) {
-                                        Text("Deck A", fontSize = 11.sp)
-                                    }
+                                Button(
+                                    onClick = { playSurah(surah, false) },
+                                    enabled = selectedReciter != null && selectedRecitation != null && loadingSurah == 0
+                                ) {
+                                    Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(15.dp))
+                                    Text(if (loadingSurah == surah.number) (if (isArabic) "جارٍ التجهيز" else "Loading") else (if (isArabic) "تشغيل" else "Play"), fontSize = 10.sp)
                                 }
+                                OutlinedButton(
+                                    onClick = { playSurah(surah, true) },
+                                    enabled = selectedReciter != null && selectedRecitation != null && loadingSurah == 0
+                                ) { Text("Deck A", fontSize = 10.sp) }
                             }
                         }
                     }
                 }
             }
-
             Surface(color = panelColor, shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1f)) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        if (isArabic) "تشغيل رابط تلاوة مخصص (MP3)" else "CUSTOM RECITATION MP3 STREAM",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = accentColor
-                    )
-                    OutlinedTextField(
-                        value = customTitle,
-                        onValueChange = { customTitle = it },
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Text(if (isArabic) "تشغيل رابط MP3 مخصص" else "CUSTOM MP3 RECITATION", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = accentColor)
+                    OutlinedTextField(value = customTitle, onValueChange = { customTitle = it },
                         label = { Text(if (isArabic) "اسم السورة أو القارئ" else "Surah or Reciter") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = customUrl,
-                        onValueChange = { customUrl = it },
-                        label = { Text("MP3 URL") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                    Button(
-                        onClick = {
-                            if (customUrl.isNotBlank()) {
-                                onPlayTrack(
-                                    DesktopTrack(
-                                        id = customUrl,
-                                        title = customTitle.ifBlank { "Holy Quran" },
-                                        artist = "Quran Stream",
-                                        pathOrUrl = customUrl,
-                                        isRemote = true,
-                                        sourceType = "QURAN",
-                                        streamUrl = customUrl
-                                    )
-                                )
-                            }
+                        modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(value = customUrl, onValueChange = { customUrl = it },
+                        label = { Text("MP3 URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Button(onClick = {
+                        val url = customUrl.trim()
+                        if (url.startsWith("https://", true) || url.startsWith("http://", true)) {
+                            onPlayTrack(DesktopTrack(
+                                id = "quran:custom:${url.hashCode()}",
+                                title = customTitle.ifBlank { "Holy Quran" },
+                                artist = "Quran Stream",
+                                pathOrUrl = url,
+                                isRemote = true,
+                                sourceType = "QURAN",
+                                streamUrl = url
+                            ))
+                            status = if (isArabic) "جارٍ تشغيل الرابط المخصص" else "Playing custom URL"
+                        } else {
+                            status = if (isArabic) "أدخل رابط MP3 يبدأ بـ http أو https" else "Enter a valid HTTP or HTTPS MP3 URL"
                         }
-                    ) {
+                    }, enabled = customUrl.isNotBlank()) {
                         Icon(Icons.Filled.PlayArrow, null)
                         Spacer(Modifier.width(6.dp))
                         Text(if (isArabic) "تشغيل التلاوة" else "Play Recitation")

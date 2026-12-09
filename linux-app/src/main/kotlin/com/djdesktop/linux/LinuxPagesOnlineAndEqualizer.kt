@@ -87,8 +87,17 @@ fun UnifiedOnlineMusicPage(
             val activeLabel = selectedCustomMood?.let { if (isArabic) it.nameAr else it.nameEn }
                 ?: selectedMood?.badgeLabel
                 ?: selectedCategory.badgeLabel
-            statusBanner = if (isArabic) "تم تجهيز ${loaded.size} أغنية متصلة ($activeLabel)"
-            else "Loaded ${loaded.size} continuous tracks ($activeLabel)"
+            statusBanner = when {
+                loaded.isNotEmpty() && loaded.all { !it.isRemote } ->
+                    if (isArabic) "مصادر الأونلاين غير متاحة الآن؛ هذه نتائج محلية من مكتبتك ($activeLabel)"
+                    else "Online sources are unavailable; showing local library tracks ($activeLabel)"
+                loaded.isEmpty() ->
+                    if (isArabic) "لم ترجع المصادر أي نتائج قابلة للتشغيل. جرّب التحديث أو لاحقًا."
+                    else "Online sources returned no playable results. Retry or try again later."
+                else ->
+                    if (isArabic) "تم تجهيز ${loaded.size} نتيجة ($activeLabel)"
+                    else "Loaded ${loaded.size} results ($activeLabel)"
+            }
         }
     }
 
@@ -361,8 +370,13 @@ fun UnifiedOnlineMusicPage(
                                     onClick = {
                                         scope.launch {
                                             statusBanner = if (isArabic) "جارٍ تشغيل ${track.title}..." else "Resolving stream for ${track.title}..."
-                                            val resolvedUrl = onlineEngine.resolvePlayableStreamUrl(track)
-                                            onPlayTrack(track.copy(streamUrl = resolvedUrl, pathOrUrl = resolvedUrl))
+                                            try {
+                                                val resolvedUrl = onlineEngine.resolvePlayableStreamUrl(track)
+                                                onPlayTrack(track.copy(streamUrl = resolvedUrl, pathOrUrl = resolvedUrl))
+                                                statusBanner = if (isArabic) "جارٍ تشغيل ${track.title}" else "Playing ${track.title}"
+                                            } catch (error: Exception) {
+                                                statusBanner = if (isArabic) "تعذّر تشغيل ${track.title}: ${error.message}" else "Could not play ${track.title}: ${error.message}"
+                                            }
                                         }
                                     },
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
@@ -375,8 +389,13 @@ fun UnifiedOnlineMusicPage(
                                 OutlinedButton(
                                     onClick = {
                                         scope.launch {
-                                            val resolvedUrl = onlineEngine.resolvePlayableStreamUrl(track)
-                                            onLoadDeckA(track.copy(streamUrl = resolvedUrl, pathOrUrl = resolvedUrl))
+                                            try {
+                                                val resolvedUrl = onlineEngine.resolvePlayableStreamUrl(track)
+                                                onLoadDeckA(track.copy(streamUrl = resolvedUrl, pathOrUrl = resolvedUrl))
+                                                statusBanner = if (isArabic) "تم إرسال ${track.title} إلى Deck A" else "Sent ${track.title} to Deck A"
+                                            } catch (error: Exception) {
+                                                statusBanner = if (isArabic) "تعذّر تجهيز الرابط: ${error.message}" else "Could not resolve stream: ${error.message}"
+                                            }
                                         }
                                     },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
@@ -387,8 +406,13 @@ fun UnifiedOnlineMusicPage(
                                 OutlinedButton(
                                     onClick = {
                                         scope.launch {
-                                            val resolvedUrl = onlineEngine.resolvePlayableStreamUrl(track)
-                                            onLoadDeckB(track.copy(streamUrl = resolvedUrl, pathOrUrl = resolvedUrl))
+                                            try {
+                                                val resolvedUrl = onlineEngine.resolvePlayableStreamUrl(track)
+                                                onLoadDeckB(track.copy(streamUrl = resolvedUrl, pathOrUrl = resolvedUrl))
+                                                statusBanner = if (isArabic) "تم إرسال ${track.title} إلى Deck B" else "Sent ${track.title} to Deck B"
+                                            } catch (error: Exception) {
+                                                statusBanner = if (isArabic) "تعذّر تجهيز الرابط: ${error.message}" else "Could not resolve stream: ${error.message}"
+                                            }
                                         }
                                     },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)

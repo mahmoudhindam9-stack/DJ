@@ -5,6 +5,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.IOException
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -569,12 +571,10 @@ class LinuxUnifiedOnlineMusicEngine {
             if (interleaved.size >= 110) break
         }
 
-        // If offline or remote endpoints returned empty, fall back to built-in curated catalog + local library
-        val effectiveCandidates = if (interleaved.isNotEmpty()) {
-            interleaved
-        } else {
-            buildCuratedFallbackCatalog() + localFallbackTracks
-        }
+        // Never fabricate online song rows. The old curated fallback pointed song
+        // titles at Quran-recitation URLs, so playback returned unrelated audio.
+        // When online providers are unreachable, show local library tracks instead.
+        val effectiveCandidates = if (interleaved.isNotEmpty()) interleaved else localFallbackTracks
 
         assistant.rankAndDiversifyForMood(
             candidates = effectiveCandidates,
@@ -588,23 +588,29 @@ class LinuxUnifiedOnlineMusicEngine {
 
     suspend fun resolvePlayableStreamUrl(track: DesktopTrack): String = withContext(Dispatchers.IO) {
         if (!track.isRemote) return@withContext track.pathOrUrl
-        if (track.streamUrl.endsWith(".mp3", ignoreCase = true) ||
-            track.streamUrl.contains("/stream?", ignoreCase = true)
-        ) {
-            return@withContext track.streamUrl
+        val direct = track.streamUrl.ifBlank { track.pathOrUrl }
+        if (track.sourceType in setOf("AUDIUS", "QURAN", "RADIO") || looksLikeDirectAudioUrl(direct)) {
+            if (direct.isBlank()) throw IOException("No stream URL was supplied for ${track.title}")
+            return@withContext direct
         }
         resolvedUrlCache[track.id]?.let { return@withContext it }
-
         val resolved = when (track.sourceType) {
             "ALBUMATY" -> resolveAlbumatyMp3(track.pathOrUrl)
             "HIBA" -> resolveHibaMp3(track.pathOrUrl)
-            "AUDIUS" -> track.streamUrl.ifBlank { track.pathOrUrl }
-            else -> track.streamUrl.ifBlank { track.pathOrUrl }
+            else -> ""
         }
-        if (resolved.isNotBlank()) {
-            resolvedUrlCache[track.id] = resolved
+        if (!looksLikeDirectAudioUrl(resolved)) {
+            throw IOException("Could not find a direct MP3 stream for this result. Try another source or track.")
         }
-        resolved.ifBlank { track.effectiveStreamUrl }
+        resolvedUrlCache[track.id] = resolved
+        resolved
+    }
+
+    private fun looksLikeDirectAudioUrl(url: String): Boolean {
+        if (url.isBlank()) return false
+        val path = runCatching { URI.create(url).path.orEmpty() }.getOrDefault("")
+        return path.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("mp3", "m4a", "ogg", "oga", "flac", "wav") ||
+            url.contains("/stream?", ignoreCase = true)
     }
 
     suspend fun downloadTrackToFolder(
@@ -710,30 +716,21 @@ class LinuxUnifiedOnlineMusicEngine {
     }
 
     internal fun parseAudiusTracksJson(json: String, host: String = "https://discoveryprovider.audius.co"): List<DesktopTrack> {
+        val data = runCatching { JSONObject(json).optJSONArray("data") }.getOrNull() ?: return emptyList()
         val tracks = mutableListOf<DesktopTrack>()
-        val objectBlocks = json.split("{\"artwork\"").drop(1).map { "{\"artwork\"$it" }
-            .ifEmpty { json.split("\"id\":").drop(1).map { "\"id\":$it" } }
-
-        for (block in objectBlocks) {
-            val id = Regex(""""id"\s*:\s*"([^"]+)"""").find(block)?.groupValues?.get(1) ?: continue
-            val title = unescapeJsonString(
-                Regex(""""title"\s*:\s*"((?:\\.|[^"\\])*)"""").find(block)?.groupValues?.get(1).orEmpty()
-            )
+        for (index in 0 until data.length()) {
+            val item = data.optJSONObject(index) ?: continue
+            val id = item.opt("id")?.toString()?.takeIf { it.isNotBlank() } ?: continue
+            val title = item.optString("title").trim()
             if (title.isBlank()) continue
-            val userBlock = block.substringAfter("\"user\":", "")
-            val artist = unescapeJsonString(
-                Regex(""""name"\s*:\s*"((?:\\.|[^"\\])*)"""").find(userBlock)?.groupValues?.get(1).orEmpty()
-            ).ifBlank { "Audius Artist" }
-            val genre = unescapeJsonString(
-                Regex(""""genre"\s*:\s*"((?:\\.|[^"\\])*)"""").find(block)?.groupValues?.get(1).orEmpty()
-            )
-            val durationSec = Regex(""""duration"\s*:\s*(\d+)""").find(block)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+            val artist = item.optJSONObject("user")?.optString("name")?.trim().orEmpty().ifBlank { "Audius Artist" }
+            val genre = item.optString("genre").trim()
+            val durationSec = item.optLong("duration", 0L).coerceAtLeast(0L)
             val combined = "$artist $title $genre"
             val bpm = DesktopLibrary.estimateBpmFromNameOrHash(combined)
             val category = DesktopLibrary.inferCulturalCategory(combined)
             val mood = DesktopLibrary.inferInitialMood(combined, bpm)
             val streamUrl = "$host/v1/tracks/$id/stream?app_name=DJMusicPlayer"
-
             tracks += DesktopTrack(
                 id = "audius:$id",
                 title = title,
@@ -755,6 +752,8 @@ class LinuxUnifiedOnlineMusicEngine {
         }
         return tracks.distinctBy { it.id }
     }
+
+    internal fun parseAudiusTracksJsonForTest(json: String): List<DesktopTrack> = parseAudiusTracksJson(json)
 
     private fun searchHibaClassics(query: String): List<DesktopTrack> {
         val encoded = URLEncoder.encode(query, "UTF-8")
@@ -814,127 +813,28 @@ class LinuxUnifiedOnlineMusicEngine {
         return null
     }
 
-    private fun buildCuratedFallbackCatalog(): List<DesktopTrack> = listOf(
-        DesktopTrack(
-            id = "curated:arabic_party_1",
-            title = "حبيبي يا نور العين (Club Mix)",
-            artist = "عمرو دياب",
-            pathOrUrl = "https://server8.mp3quran.net/afs/001.mp3",
-            isRemote = true,
-            album = "Arabic Party Classics",
-            bpm = 124f,
-            musicalKey = "8A",
-            mood = "Party",
-            category = "Arabic",
-            sourceType = "ALBUMATY",
-            energy = 0.88f,
-            streamUrl = "https://server8.mp3quran.net/afs/001.mp3"
-        ),
-        DesktopTrack(
-            id = "curated:sudanese_ar_1",
-            title = "أغاني سودانية حماسية - السودان الجميل",
-            artist = "طه سليمان & إنصاف فتحي",
-            pathOrUrl = "https://server8.mp3quran.net/afs/055.mp3",
-            isRemote = true,
-            album = "Sudanese Groove",
-            bpm = 116f,
-            musicalKey = "9A",
-            mood = "Wedding",
-            category = "Sudanese Arabic",
-            sourceType = "ALBUMATY",
-            energy = 0.86f,
-            streamUrl = "https://server8.mp3quran.net/afs/055.mp3"
-        ),
-        DesktopTrack(
-            id = "curated:sudanese_en_1",
-            title = "Khartoum Sunset Nile Fusion",
-            artist = "Nile Afro Collective",
-            pathOrUrl = "https://discoveryprovider.audius.co/v1/tracks/D7KyD/stream?app_name=DJMusicPlayer",
-            isRemote = true,
-            album = "Sudanese English & Afro",
-            bpm = 110f,
-            musicalKey = "10B",
-            mood = "Lounge",
-            category = "Sudanese English",
-            sourceType = "AUDIUS",
-            energy = 0.65f,
-            streamUrl = "https://discoveryprovider.audius.co/v1/tracks/D7KyD/stream?app_name=DJMusicPlayer"
-        ),
-        DesktopTrack(
-            id = "curated:afrobeat_1",
-            title = "Lagos to Khartoum Afrobeat",
-            artist = "Afro Pulse Sound",
-            pathOrUrl = "https://discoveryprovider.audius.co/v1/tracks/D7KyD/stream?app_name=DJMusicPlayer",
-            isRemote = true,
-            album = "Afro & Afrobeat",
-            bpm = 118f,
-            musicalKey = "11A",
-            mood = "Party",
-            category = "Afro / Afrobeat",
-            sourceType = "AUDIUS",
-            energy = 0.89f,
-            streamUrl = "https://discoveryprovider.audius.co/v1/tracks/D7KyD/stream?app_name=DJMusicPlayer"
-        ),
-        DesktopTrack(
-            id = "curated:classic_1",
-            title = "ألف ليلة وليلة (Classic Tarab)",
-            artist = "أم كلثوم",
-            pathOrUrl = "https://server8.mp3quran.net/afs/036.mp3",
-            isRemote = true,
-            album = "Golden Arabic Oldies",
-            bpm = 92f,
-            musicalKey = "7A",
-            mood = "Oldies",
-            category = "Classic & Oldies",
-            sourceType = "HIBA",
-            energy = 0.54f,
-            streamUrl = "https://server8.mp3quran.net/afs/036.mp3"
-        ),
-        DesktopTrack(
-            id = "curated:english_1",
-            title = "Midnight Festival Horizon",
-            artist = "Electro Horizon",
-            pathOrUrl = "https://discoveryprovider.audius.co/v1/tracks/D7KyD/stream?app_name=DJMusicPlayer",
-            isRemote = true,
-            album = "Global English Dance",
-            bpm = 128f,
-            musicalKey = "8B",
-            mood = "Energetic",
-            category = "English",
-            sourceType = "AUDIUS",
-            energy = 0.94f,
-            streamUrl = "https://discoveryprovider.audius.co/v1/tracks/D7KyD/stream?app_name=DJMusicPlayer"
-        ),
-        DesktopTrack(
-            id = "curated:mixed_ar_en_1",
-            title = "Cairo x London Midnight Mix",
-            artist = "DJ East-West Fusion",
-            pathOrUrl = "https://discoveryprovider.audius.co/v1/tracks/D7KyD/stream?app_name=DJMusicPlayer",
-            isRemote = true,
-            album = "Mixed Arabic & English",
-            bpm = 122f,
-            musicalKey = "8A",
-            mood = "Road Trip",
-            category = "Mixed Arabic & English",
-            sourceType = "AUDIUS",
-            energy = 0.80f,
-            streamUrl = "https://discoveryprovider.audius.co/v1/tracks/D7KyD/stream?app_name=DJMusicPlayer"
-        )
-    )
 
     private fun fetchUrlText(url: String, referer: String): String {
         val conn = (URI.create(url).toURL().openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = true
-            connectTimeout = 9_000
-            readTimeout = 11_000
+            connectTimeout = 12_000
+            readTimeout = 18_000
             setRequestProperty("User-Agent", USER_AGENT)
             setRequestProperty("Accept", "text/html,application/json,*/*")
+            setRequestProperty("Accept-Encoding", "identity")
             setRequestProperty("Referer", referer)
         }
-        val code = conn.responseCode
-        if (code !in 200..299) throw IllegalStateException("HTTP $code for $url")
-        return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val detail = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
+                throw IOException("HTTP $code while contacting $url${if (detail.isBlank()) "" else ": ${detail.take(180)}"}")
+            }
+            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun resolveRelativeUrl(baseUrl: String, href: String): String = runCatching {

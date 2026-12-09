@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.application
@@ -56,15 +57,14 @@ private fun resolveAccentColor(name: String): Color = when (name) {
 }
 
 private enum class LinuxPage(val labelEn: String, val labelAr: String, val icon: ImageVector) {
-    LIBRARY("Library", "المكتبة", Icons.Filled.LibraryMusic),
-    PLAYLISTS("Playlists", "قوائم التشغيل", Icons.Filled.QueueMusic),
     PLAYER("Player", "المشغل", Icons.Filled.PlayCircleFilled),
-    QUEUE("Play Queue", "قائمة الانتظار", Icons.Filled.QueueMusic),
-    DJ_STUDIO("DJ Studio", "استوديو DJ", Icons.Filled.Album),
     EQUALIZER("Equalizer & FX", "الإكولايزر والمؤثرات", Icons.Filled.GraphicEq),
     ONLINE("Online Music", "موسيقى أونلاين", Icons.Filled.Public),
-    AI_MOODS("AI Moods", "الأمزجة الذكية", Icons.Filled.AutoAwesome),
     RADIO("Radio", "الراديو", Icons.Filled.Radio),
+    DJ_STUDIO("DJ Studio", "استوديو DJ", Icons.Filled.Album),
+    LIBRARY("Library", "المكتبة", Icons.Filled.LibraryMusic),
+    PLAYLISTS("Playlists", "قوائم التشغيل", Icons.Filled.QueueMusic),
+    AI_MOODS("AI Moods", "الأمزجة الذكية", Icons.Filled.AutoAwesome),
     QURAN("Holy Quran", "القرآن الكريم", Icons.Filled.MenuBook),
     MIC("Mic / Karaoke", "المايك والكروكي", Icons.Filled.Mic),
     SETTINGS("Settings & Updates", "الإعدادات والتحديث", Icons.Filled.Settings)
@@ -218,7 +218,8 @@ private fun DjDesktopRootApp(
     val panelColor = if (prefsState.isDarkTheme) DjDarkPanel else DjLightPanel
     val panelRaisedColor = if (prefsState.isDarkTheme) DjDarkPanelRaised else DjLightPanelRaised
 
-    var selectedPage by remember { mutableStateOf(LinuxPage.LIBRARY) }
+    var selectedPage by remember { mutableStateOf(LinuxPage.PLAYER) }
+    var showQueueDialog by remember { mutableStateOf(false) }
     var tracks by remember {
         mutableStateOf(
             libraryStore.loadTracks().ifEmpty {
@@ -639,31 +640,12 @@ private fun DjDesktopRootApp(
                             onQueuePlaylist = { playlist ->
                                 playbackQueue = resolvePlaylistTracks(playlist)
                                 queueIndex = -1
-                                selectedPage = LinuxPage.QUEUE
+                                showQueueDialog = true
                             },
                             onDeletePlaylist = { id ->
                                 playlists = playlists.filterNot { it.id == id }
                                 libraryStore.savePlaylists(playlists)
                             }
-                        )
-
-                        LinuxPage.QUEUE -> LinuxPlaybackQueuePage(
-                            queueTracks = playbackQueue,
-                            currentQueueIndex = queueIndex,
-                            currentTrackId = mainSnapshot.track?.id,
-                            playbackMode = playbackMode,
-                            isArabic = isArabic,
-                            accentColor = accentColor,
-                            panelColor = panelColor,
-                            onPlayTrack = ::playQueueAt,
-                            onRemoveTrack = ::removeQueueTrack,
-                            onMoveTrack = ::moveQueueTrack,
-                            onClearQueue = {
-                                playbackQueue = emptyList()
-                                queueIndex = -1
-                            },
-                            onNextTrack = { playNextTrack() },
-                            onPlaybackModeChange = { playbackMode = it }
                         )
 
                         LinuxPage.PLAYER -> ProPlayerPage(
@@ -696,7 +678,7 @@ private fun DjDesktopRootApp(
                             onSetCue = ::setMainCue,
                             onTriggerCue = ::triggerMainCue,
                             onPlaybackModeChange = { playbackMode = it },
-                            onOpenQueue = { selectedPage = LinuxPage.QUEUE },
+                            onOpenQueue = { showQueueDialog = true },
                             onSendToDeckA = {
                                 mainSnapshot.track?.let {
                                     loadTrackToDeck(true, it, autoPlay = false)
@@ -836,7 +818,7 @@ private fun DjDesktopRootApp(
                                 loadTrackToDeck(false, track, autoPlay = false)
                                 selectedPage = LinuxPage.DJ_STUDIO
                             },
-                            onOpenQueue = { selectedPage = LinuxPage.QUEUE },
+                            onOpenQueue = { showQueueDialog = true },
                             onStop = mainEngine::stop
                         )
 
@@ -889,7 +871,7 @@ private fun DjDesktopRootApp(
                 onPrevious = ::playPreviousTrack,
                 onNext = { playNextTrack() },
                 queueCount = playbackQueue.size,
-                onOpenQueue = { selectedPage = LinuxPage.QUEUE },
+                onOpenQueue = { showQueueDialog = true },
                 onVolume = {
                     masterVolume = it
                     mainEngine.setVolume(it)
@@ -897,6 +879,40 @@ private fun DjDesktopRootApp(
                 onOpenPlayer = { selectedPage = LinuxPage.PLAYER },
                 onOpenDjStudio = { selectedPage = LinuxPage.DJ_STUDIO }
             )
+            if (showQueueDialog) {
+                Dialog(
+                    onCloseRequest = { showQueueDialog = false },
+                    title = if (isArabic) "قائمة الانتظار" else "Play Queue"
+                ) {
+                    Surface(
+                        color = panelColor,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.width(900.dp).height(620.dp)
+                    ) {
+                        LinuxPlaybackQueuePage(
+                            queueTracks = playbackQueue,
+                            currentQueueIndex = queueIndex,
+                            currentTrackId = mainSnapshot.track?.id,
+                            playbackMode = playbackMode,
+                            isArabic = isArabic,
+                            accentColor = accentColor,
+                            panelColor = panelColor,
+                            onPlayTrack = { index ->
+                                playQueueAt(index)
+                                showQueueDialog = false
+                            },
+                            onRemoveTrack = ::removeQueueTrack,
+                            onMoveTrack = ::moveQueueTrack,
+                            onClearQueue = {
+                                playbackQueue = emptyList()
+                                queueIndex = -1
+                            },
+                            onNextTrack = { playNextTrack() },
+                            onPlaybackModeChange = { playbackMode = it }
+                        )
+                    }
+                }
+            }
         }
     }
 }

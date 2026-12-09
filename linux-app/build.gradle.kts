@@ -8,7 +8,7 @@ plugins {
 
 group = "com.djdesktop"
 
-val baseLinuxVersion = "4.1.3"
+val baseLinuxVersion = "4.1.4"
 val releaseBuildNumber = providers.gradleProperty("releaseBuildNumber").orNull
     ?.takeIf { it.matches(Regex("\\d+")) }
     ?: "0"
