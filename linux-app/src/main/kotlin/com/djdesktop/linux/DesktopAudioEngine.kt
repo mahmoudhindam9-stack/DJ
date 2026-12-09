@@ -512,13 +512,17 @@ class DesktopAudioEngine(
             val dspChain = RealTimeStereoDspChain(
                 sampleRate = format.sampleRate,
                 target = dspTarget,
-                applyGraphicEq = true
+                applyGraphicEq = true,
+                // Deck effects run before the master bus. The final master stage
+                // owns peak limiting so deck audio is not limited twice.
+                applyOutputLimiter = dspTarget == DspTarget.MASTER
             )
             val masterChain = if (dspTarget != DspTarget.MASTER) {
                 RealTimeStereoDspChain(
                     sampleRate = format.sampleRate,
                     target = DspTarget.MASTER,
-                    applyGraphicEq = false
+                    applyGraphicEq = false,
+                    applyOutputLimiter = true
                 )
             } else null
 
