@@ -106,10 +106,26 @@ jobs:
           marker = "# Provide a self-update-aware launcher command for Linux/FydeOS/Crostini."
 
           if control.exists():
+              import re
               ctrl_text = control.read_text()
-              if "Recommends:" not in ctrl_text:
-                  ctrl_text = ctrl_text.rstrip() + "\nRecommends: ffmpeg\n"
-                  control.write_text(ctrl_text)
+
+              # Debian 12 uses the legacy package names; Debian 13 uses t64 names.
+              # Accept either package family so the same .deb installs on both.
+              for legacy, t64 in (
+                  ("libasound2", "libasound2t64"),
+                  ("libpng16-16", "libpng16-16t64"),
+              ):
+                  if t64 not in ctrl_text:
+                      pattern = rf"(?<![A-Za-z0-9.+-]){re.escape(legacy)}(?![A-Za-z0-9.+-])"
+                      ctrl_text, count = re.subn(pattern, f"{legacy} | {t64}", ctrl_text, count=1)
+                      if count != 1:
+                          raise SystemExit(f"Could not add Debian compatibility alternative for {legacy}")
+
+              # FFmpeg is optional (used for extra radio codecs), not a hard install recommendation.
+              ctrl_text = re.sub(r"(?m)^Recommends:.*\\n", "", ctrl_text)
+              if not re.search(r"(?m)^Suggests:", ctrl_text):
+                  ctrl_text = ctrl_text.rstrip() + "\\nSuggests: ffmpeg\\n"
+              control.write_text(ctrl_text)
 
           def insert_before_exit(script: Path, lines_to_add: list[str], marker_text: str) -> None:
               if not script.exists():
@@ -155,7 +171,14 @@ jobs:
           rm -rf "$PACKAGE_ROOT"
           dpkg-deb --info "$DEB"
           DEPENDS="$(dpkg-deb -f "$DEB" Depends)"
-          if grep -Eqi "t64" <<< "$DEPENDS"; then echo "Unexpected t64 dependency in Debian package: $DEPENDS"; exit 1; fi
+          grep -Eq 'libasound2 \\| libasound2t64' <<< "$DEPENDS" || { echo "Missing libasound2 compatibility alternative: $DEPENDS"; exit 1; }
+          grep -Eq 'libpng16-16 \\| libpng16-16t64' <<< "$DEPENDS" || { echo "Missing libpng16 compatibility alternative: $DEPENDS"; exit 1; }
+          for MAINTAINER_SCRIPT in preinst postinst prerm postrm; do
+            SCRIPT_PATH="$PACKAGE_ROOT/DEBIAN/$MAINTAINER_SCRIPT"
+            if [ -f "$SCRIPT_PATH" ]; then
+              sh -n "$SCRIPT_PATH"
+            fi
+          done
           ARCH="$(dpkg-deb -f "$DEB" Architecture)"
           test "$ARCH" = "amd64"
           sudo apt-get install -y "$DEB"
