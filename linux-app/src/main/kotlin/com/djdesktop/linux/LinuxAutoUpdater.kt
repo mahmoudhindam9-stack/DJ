@@ -712,7 +712,7 @@ class LinuxAutoUpdater(
                 .redirectOutput(extractLog)
                 .redirectErrorStream(true)
                 .start()
-            val completed = process.waitFor(90, TimeUnit.SECONDS)
+            val completed = process.waitFor(240, TimeUnit.SECONDS)
             if (!completed || process.exitValue() != 0) {
                 runCatching { process.destroyForcibly() }
                 stagingDir.deleteRecursively()
@@ -779,18 +779,23 @@ class LinuxAutoUpdater(
         val userHome = System.getProperty("user.home").orEmpty()
         if (userHome.isBlank()) return
 
-        // Update ~/.local/share/applications override so desktop app menus launch the updated version
+        // Launch through the stable current symlink so desktop shortcuts survive later upgrades.
+        val stableLauncher = File(libraryStore.getAppDataDirectory(), "current/bin/dj-desktop-android-port")
+        val launchFile = if (stableLauncher.isFile && stableLauncher.canExecute()) stableLauncher else launcher
+        val iconRoot = if (stableLauncher.isFile) stableLauncher.parentFile?.parentFile else launcher.parentFile?.parentFile
+
+        // Update ~/.local/share/applications override so desktop app menus always launch current.
         runCatching {
             val appsDir = File(userHome, ".local/share/applications").apply { mkdirs() }
             val desktopFile = File(appsDir, "dj-desktop-android-port.desktop")
-            val iconCandidate = File(launcher.parentFile?.parentFile, "lib/dj-desktop-android-port.png")
+            val iconCandidate = File(iconRoot, "lib/dj-desktop-android-port.png")
             val iconLine = if (iconCandidate.isFile) "Icon=${iconCandidate.absolutePath}" else "Icon=audio-x-generic"
             val desktopContent = """
                 [Desktop Entry]
                 Type=Application
                 Name=DJ Desktop Studio Linux Pro
                 Comment=DJ Desktop Studio v$version
-                Exec=${launcher.absolutePath}
+                Exec=${launchFile.absolutePath}
                 $iconLine
                 Terminal=false
                 Categories=AudioVideo;Audio;Player;
@@ -799,11 +804,11 @@ class LinuxAutoUpdater(
             desktopFile.writeText(desktopContent, Charsets.UTF_8)
         }
 
-        // Update ~/.local/bin wrapper if used in user PATH
+        // Update ~/.local/bin wrapper if used in user PATH.
         runCatching {
             val localBin = File(userHome, ".local/bin").apply { mkdirs() }
             val wrapper = File(localBin, "dj-desktop-android-port")
-            wrapper.writeText("#!/bin/sh\nexec ${shellQuote(launcher.absolutePath)} \"\$@\"\n", Charsets.UTF_8)
+            wrapper.writeText("#!/bin/sh\nexec ${shellQuote(launchFile.absolutePath)} \"\$@\"\n", Charsets.UTF_8)
             wrapper.setExecutable(true, false)
         }
     }
