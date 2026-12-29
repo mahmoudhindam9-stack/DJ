@@ -18,7 +18,8 @@ import {
   Square,
   FolderOpen
 } from 'lucide-react';
-import { cloudSyncService } from '../../services/CloudSyncService';\nimport { YouTubeDJControls } from './YouTubeDJControls';
+import { cloudSyncService } from '../../services/CloudSyncService';
+import { YouTubeDJControls } from './YouTubeDJControls';
 
 interface Props {
   library?: AudioItem[];
