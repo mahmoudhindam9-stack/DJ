@@ -388,8 +388,9 @@ export const DJMixerScreen: React.FC<Props> = ({
     ytAutoDjActiveRef.current = true;
     setYtAutoDjActive(true);
     ytAutoIndexRef.current = Math.min(2, queue.length);
-    ytReadyARef.current = true;
-    ytReadyBRef.current = queue.length > 1;
+    // A starts playing immediately; B becomes a ready-to-play standby only after YT reports CUED (state 5).
+    ytReadyARef.current = false;
+    ytReadyBRef.current = false;
     assignYouTubeToDeck('A', queue[0]);
     if (queue[1]) {
       assignYouTubeToDeck('B', queue[1]);
@@ -434,6 +435,11 @@ export const DJMixerScreen: React.FC<Props> = ({
       if (ytVideoIdBRef.current) setPlayingB(isPlaying);
     }
 
+    if (state === 5 && ytAutoDjActiveRef.current) {
+      if (deck === 'A') ytReadyARef.current = true;
+      else ytReadyBRef.current = true;
+      return;
+    }
     if (state !== 0 || !ytAutoDjActiveRef.current) return;
     const nextDeck = deck === 'A' ? 'B' : 'A';
     const nextReady = nextDeck === 'A' ? ytReadyARef.current : ytReadyBRef.current;
