@@ -119,6 +119,10 @@ const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YouTubePlayerApi | null>(null);
   const lastPlayRequestRef = useRef(playRequest);
+  const latestVideoIdRef = useRef(videoId);
+  const latestPlayRequestRef = useRef(playRequest);
+  latestVideoIdRef.current = videoId;
+  latestPlayRequestRef.current = playRequest;
   const onReadyRef = useRef(onReady);
   const onStateRef = useRef(onStateChange);
   const onErrorRef = useRef(onError);
@@ -139,11 +143,13 @@ const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
           onReady: (event: any) => {
             playerRef.current = event.target as YouTubePlayerApi;
             onReadyRef.current(playerRef.current);
-            if (videoId && playRequest > 0) {
-              lastPlayRequestRef.current = playRequest;
-              playerRef.current.loadVideoById(videoId);
-            } else if (videoId) {
-              playerRef.current.cueVideoById(videoId);
+            const latestVideoId = latestVideoIdRef.current;
+            const latestPlayRequest = latestPlayRequestRef.current;
+            if (latestVideoId && latestPlayRequest > lastPlayRequestRef.current) {
+              lastPlayRequestRef.current = latestPlayRequest;
+              playerRef.current.loadVideoById(latestVideoId);
+            } else if (latestVideoId) {
+              playerRef.current.cueVideoById(latestVideoId);
             }
           },
           onStateChange: (event: any) => onStateRef.current(Number(event.data)),
