@@ -2218,7 +2218,10 @@ async function handleApi(req, res) {
     if (res.headersSent) {
       res.destroy(error instanceof Error ? error : undefined);
     } else {
-      sendJson(res, 502, { ok: false, error: message });
+      const statusCode = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode <= 599
+        ? error.statusCode
+        : 502;
+      sendJson(res, statusCode, { ok: false, error: message });
     }
     return true;
   }
