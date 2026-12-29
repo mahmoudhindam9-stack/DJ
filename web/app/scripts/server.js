@@ -2211,6 +2211,73 @@ async function handleApi(req, res) {
       return true;
     }
 
+    if (requestUrl.pathname === '/api/youtube/search' && req.method === 'GET') {
+      const q = requestUrl.searchParams.get('q') || '';
+      const apiKey = process.env.YOUTUBE_API_KEY || '';
+      if (!apiKey) {
+        sendJson(res, 500, { ok: false, error: 'YOUTUBE_API_KEY environment variable is not configured on the server/Vercel.' });
+        return true;
+      }
+      if (!q.trim()) {
+        sendJson(res, 200, { ok: true, items: [] });
+        return true;
+      }
+      try {
+        const ytRes = await fetch(`https://youtube.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=10&order=relevance&videoEmbeddable=true&q=${encodeURIComponent(q)}&key=${apiKey}`);
+        const ytData = await ytRes.json();
+        if (!ytRes.ok) {
+          sendJson(res, ytRes.status, { ok: false, error: ytData?.error?.message || 'YouTube API search failed.' });
+          return true;
+        }
+        const items = (ytData.items || []).map((item) => ({
+          id: item.id?.videoId || item.id,
+          title: item.snippet?.title || '',
+          channel: item.snippet?.channelTitle || '',
+          thumbnail: item.snippet?.thumbnails?.medium?.url || item.snippet?.thumbnails?.default?.url || '',
+          publishedAt: item.snippet?.publishedAt || '',
+        })).filter((x) => x.id);
+        sendJson(res, 200, { ok: true, items });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err?.message || 'YouTube search request failed.' });
+      }
+      return true;
+    }
+
+    if (requestUrl.pathname === '/api/youtube/resolve' && req.method === 'GET') {
+      const videoId = requestUrl.searchParams.get('id') || '';
+      const apiKey = process.env.YOUTUBE_API_KEY || '';
+      if (!apiKey) {
+        sendJson(res, 500, { ok: false, error: 'YOUTUBE_API_KEY environment variable is not configured.' });
+        return true;
+      }
+      if (!videoId.trim()) {
+        sendJson(res, 400, { ok: false, error: 'Missing video ID.' });
+        return true;
+      }
+      try {
+        const ytRes = await fetch(`https://youtube.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&id=${encodeURIComponent(videoId)}&key=${apiKey}`);
+        const ytData = await ytRes.json();
+        if (!ytRes.ok || !ytData.items || ytData.items.length === 0) {
+          sendJson(res, 404, { ok: false, error: 'Video not found or API error.' });
+          return true;
+        }
+        const item = ytData.items[0];
+        sendJson(res, 200, {
+          ok: true,
+          item: {
+            id: item.id,
+            title: item.snippet?.title || '',
+            channel: item.snippet?.channelTitle || '',
+            thumbnail: item.snippet?.thumbnails?.medium?.url || '',
+            duration: item.contentDetails?.duration || '',
+          }
+        });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err?.message || 'YouTube video resolve failed.' });
+      }
+      return true;
+    }
+
     sendJson(res, 404, { ok: false, error: 'API endpoint not found.' });
     return true;
   } catch (error) {
