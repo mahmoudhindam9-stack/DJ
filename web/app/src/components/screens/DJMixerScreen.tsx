@@ -44,6 +44,158 @@ interface YouTubeMetadata {
   provider: string;
 }
 
+
+interface YouTubeSearchItem {
+  id: string;
+  title: string;
+  channel: string;
+  thumbnail: string;
+  publishedAt?: string;
+  duration?: string;
+}
+
+interface YouTubePlayerApi {
+  playVideo: () => void;
+  pauseVideo: () => void;
+  stopVideo: () => void;
+  loadVideoById: (videoId: string) => void;
+  cueVideoById: (videoId: string) => void;
+  setVolume: (volume: number) => void;
+  destroy: () => void;
+}
+
+declare global {
+  interface Window {
+    YT?: any;
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
+let youtubeIframeApiPromise: Promise<void> | null = null;
+
+function ensureYouTubeIframeApi(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.reject(new Error('YouTube player requires a browser.'));
+  if (window.YT?.Player) return Promise.resolve();
+  if (youtubeIframeApiPromise) return youtubeIframeApiPromise;
+
+  youtubeIframeApiPromise = new Promise<void>((resolve, reject) => {
+    const timeout = window.setTimeout(() => reject(new Error('YouTube player API did not load.')), 15000);
+    const previousCallback = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      previousCallback?.();
+      window.clearTimeout(timeout);
+      resolve();
+    };
+
+    let script = document.querySelector<HTMLScriptElement>('script[data-dj-youtube-iframe-api="true"]');
+    if (!script) {
+      script = document.createElement('script');
+      script.src = 'https://www.youtube.com/iframe_api';
+      script.async = true;
+      script.dataset.djYoutubeIframeApi = 'true';
+      script.onerror = () => {
+        window.clearTimeout(timeout);
+        reject(new Error('Could not load the official YouTube player API.'));
+      };
+      document.head.appendChild(script);
+    }
+  });
+
+  return youtubeIframeApiPromise;
+}
+
+interface YouTubeDeckEmbedProps {
+  deck: 'A' | 'B';
+  videoId: string | null;
+  playRequest: number;
+  onReady: (player: YouTubePlayerApi) => void;
+  onStateChange: (state: number) => void;
+  onError: (code: number) => void;
+}
+
+const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
+  deck, videoId, playRequest, onReady, onStateChange, onError
+}) => {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const playerRef = useRef<YouTubePlayerApi | null>(null);
+  const lastPlayRequestRef = useRef(playRequest);
+  const onReadyRef = useRef(onReady);
+  const onStateRef = useRef(onStateChange);
+  const onErrorRef = useRef(onError);
+  onReadyRef.current = onReady;
+  onStateRef.current = onStateChange;
+  onErrorRef.current = onError;
+
+  useEffect(() => {
+    let disposed = false;
+    void ensureYouTubeIframeApi().then(() => {
+      if (disposed || !hostRef.current || !window.YT?.Player) return;
+      const player = new window.YT.Player(hostRef.current, {
+        width: '100%',
+        height: '210',
+        videoId: videoId || undefined,
+        playerVars: { autoplay: 0, controls: 1, rel: 0, playsinline: 1, origin: window.location.origin },
+        events: {
+          onReady: (event: any) => {
+            playerRef.current = event.target as YouTubePlayerApi;
+            onReadyRef.current(playerRef.current);
+            if (videoId && playRequest > 0) {
+              lastPlayRequestRef.current = playRequest;
+              playerRef.current.loadVideoById(videoId);
+            } else if (videoId) {
+              playerRef.current.cueVideoById(videoId);
+            }
+          },
+          onStateChange: (event: any) => onStateRef.current(Number(event.data)),
+          onError: (event: any) => onErrorRef.current(Number(event.data))
+        }
+      });
+      playerRef.current = player as YouTubePlayerApi;
+    }).catch((error: unknown) => {
+      if (!disposed) onErrorRef.current(-1);
+      console.error('YouTube IFrame API initialization failed:', error);
+    });
+
+    return () => {
+      disposed = true;
+      try { playerRef.current?.destroy(); } catch { /* ignore teardown errors */ }
+      playerRef.current = null;
+    };
+  }, [deck]);
+
+  useEffect(() => {
+    const player = playerRef.current;
+    if (!player || !videoId) return;
+    if (playRequest !== lastPlayRequestRef.current) {
+      lastPlayRequestRef.current = playRequest;
+      player.loadVideoById(videoId);
+    } else {
+      player.cueVideoById(videoId);
+    }
+  }, [videoId, playRequest]);
+
+  return (
+    <div className="w-full overflow-hidden rounded-lg bg-black" style={{ minHeight: 210 }}>
+      <div ref={hostRef} id={`dj-youtube-player-${deck.toLowerCase()}`} className="w-full min-h-[210px]" />
+    </div>
+  );
+};
+
+function extractYouTubeVideoId(value: string): string | null {
+  try {
+    const parsed = new URL(value.trim());
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    if (!['youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'].includes(host)) return null;
+    const pathParts = parsed.pathname.split('/').filter(Boolean);
+    let videoId = parsed.searchParams.get('v') || '';
+    if (host === 'youtu.be') videoId = pathParts[0] || '';
+    if (!videoId && ['shorts', 'embed', 'live'].includes(pathParts[0])) videoId = pathParts[1] || '';
+    return /^[A-Za-z0-9_-]{11}$/.test(videoId) ? videoId : null;
+  } catch {
+    return null;
+  }
+}
+
 export const DJMixerScreen: React.FC<Props> = ({
   library,
   audioLibrary,
@@ -96,110 +248,211 @@ export const DJMixerScreen: React.FC<Props> = ({
   const [isRecording, setIsRecording] = useState(micEngine.isRecording);
   const [pickerDeck, setPickerDeck] = useState<'A' | 'B' | null>(null);
 
-  // YouTube link, metadata, and independent audio extraction for each deck.
-  const [ytUrlA, setYtUrlA] = useState('');
-  const [ytLoadingA, setYtLoadingA] = useState(false);
-  const [ytFormatA, setYtFormatA] = useState<'mp3' | 'ogg' | 'wav' | 'opus'>('mp3');
+  // Official YouTube search and visible independent players for Deck A and Deck B.
+  const [ytQuery, setYtQuery] = useState('');
+  const [ytResults, setYtResults] = useState<YouTubeSearchItem[]>([]);
+  const [ytSearchLoading, setYtSearchLoading] = useState(false);
+  const [ytSearchError, setYtSearchError] = useState('');
+  const [ytAutomationMode, setYtAutomationMode] = useState<'manual' | 'auto-a' | 'auto-b' | 'fill-both' | 'auto-dj' | 'mix-both'>('manual');
+  const [ytTargetDeck, setYtTargetDeck] = useState<'A' | 'B'>('A');
+  const [ytFillNextDeck, setYtFillNextDeck] = useState<'A' | 'B'>('A');
+  const [ytQueue, setYtQueue] = useState<YouTubeSearchItem[]>([]);
+  const [ytAutoDjActive, setYtAutoDjActive] = useState(false);
   const [ytMetaA, setYtMetaA] = useState<YouTubeMetadata | null>(null);
-  const [ytErrorA, setYtErrorA] = useState('');
-  const [ytUrlB, setYtUrlB] = useState('');
-  const [ytLoadingB, setYtLoadingB] = useState(false);
-  const [ytFormatB, setYtFormatB] = useState<'mp3' | 'ogg' | 'wav' | 'opus'>('mp3');
   const [ytMetaB, setYtMetaB] = useState<YouTubeMetadata | null>(null);
-  const [ytErrorB, setYtErrorB] = useState('');
+  const [ytVideoIdA, setYtVideoIdA] = useState<string | null>(null);
+  const [ytVideoIdB, setYtVideoIdB] = useState<string | null>(null);
+  const [ytPlayingA, setYtPlayingA] = useState(false);
+  const [ytPlayingB, setYtPlayingB] = useState(false);
+  const [ytPlayRequestA, setYtPlayRequestA] = useState(0);
+  const [ytPlayerReadyA, setYtPlayerReadyA] = useState(false);
+  const [ytPlayerReadyB, setYtPlayerReadyB] = useState(false);
 
-  const handleYouTubeAction = async (deck: 'A' | 'B', action: 'play' | 'download') => {
-    const url = deck === 'A' ? ytUrlA : ytUrlB;
-    const format = deck === 'A' ? ytFormatA : ytFormatB;
-    if (!url.trim()) return;
+  const ytPlayerARef = useRef<YouTubePlayerApi | null>(null);
+  const ytPlayerBRef = useRef<YouTubePlayerApi | null>(null);
+  const ytVideoIdARef = useRef<string | null>(null);
+  const ytVideoIdBRef = useRef<string | null>(null);
+  const ytQueueRef = useRef<YouTubeSearchItem[]>([]);
+  const ytAutoDjActiveRef = useRef(false);
+  const ytAutoIndexRef = useRef(0);
+  const ytReadyARef = useRef(false);
+  const ytReadyBRef = useRef(false);
+  ytVideoIdARef.current = ytVideoIdA;
+  ytVideoIdBRef.current = ytVideoIdB;
+  ytQueueRef.current = ytQueue;
 
-    const setLoading = deck === 'A' ? setYtLoadingA : setYtLoadingB;
-    const setMetadata = deck === 'A' ? setYtMetaA : setYtMetaB;
-    const setError = deck === 'A' ? setYtErrorA : setYtErrorB;
-    setLoading(true);
-    setError('');
+  const assignYouTubeToDeck = (deck: 'A' | 'B', item: YouTubeSearchItem) => {
+    onPauseMainPlayer();
+    const metadata: YouTubeMetadata = {
+      videoId: item.id,
+      url: 'https://www.youtube.com/watch?v=' + item.id,
+      title: item.title,
+      authorName: item.channel,
+      thumbnailUrl: item.thumbnail,
+      provider: 'YouTube'
+    };
+    if (deck === 'A') {
+      deckAEngine.pause();
+      setSongA(null);
+      setPlayingA(false);
+      setYtPlayingA(false);
+      setYtMetaA(metadata);
+      setYtVideoIdA(item.id);
+    } else {
+      deckBEngine.pause();
+      setSongB(null);
+      setPlayingB(false);
+      setYtPlayingB(false);
+      setYtMetaB(metadata);
+      setYtVideoIdB(item.id);
+    }
+  };
 
-    const postJson = async (endpoint: string, body: Record<string, string>) => {
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
+  const addYouTubeQueueItem = (item: YouTubeSearchItem) => {
+    const nextQueue = [...ytQueueRef.current, item];
+    ytQueueRef.current = nextQueue;
+    setYtQueue(nextQueue);
+  };
+
+  const selectYouTubeResult = (item: YouTubeSearchItem) => {
+    if (ytAutomationMode === 'auto-a') {
+      assignYouTubeToDeck('A', item);
+    } else if (ytAutomationMode === 'auto-b') {
+      assignYouTubeToDeck('B', item);
+    } else if (ytAutomationMode === 'fill-both') {
+      const target = ytFillNextDeck;
+      assignYouTubeToDeck(target, item);
+      setYtFillNextDeck(target === 'A' ? 'B' : 'A');
+    } else if (ytAutomationMode === 'auto-dj') {
+      addYouTubeQueueItem(item);
+    } else {
+      assignYouTubeToDeck(ytTargetDeck, item);
+    }
+  };
+
+  const searchYouTube = async () => {
+    const query = ytQuery.trim();
+    if (!query) return;
+    setYtSearchLoading(true);
+    setYtSearchError('');
+    setYtResults([]);
+    try {
+      const directVideoId = extractYouTubeVideoId(query);
+      const endpoint = directVideoId
+        ? '/api/youtube/resolve?id=' + encodeURIComponent(directVideoId)
+        : '/api/youtube/search?q=' + encodeURIComponent(query.slice(0, 120));
+      const response = await fetch(endpoint, { headers: { Accept: 'application/json' } });
       const payload = await response.json().catch(() => null) as {
         ok?: boolean;
         error?: string;
-        data?: Record<string, unknown>;
+        items?: YouTubeSearchItem[];
+        item?: YouTubeSearchItem;
       } | null;
-      if (!response.ok || !payload?.ok || !payload.data) {
-        throw new Error(payload?.error || ('Request failed (HTTP ' + response.status + ').'));
+      if (!response.ok || !payload?.ok) {
+        throw new Error(payload?.error || ('YouTube request failed (HTTP ' + response.status + ').'));
       }
-      return payload.data;
-    };
-
-    try {
-      // Resolve the canonical YouTube video ID and read its official title, channel and thumbnail.
-      const metadata = await postJson('/api/youtube/resolve', { url });
-      const videoInfo: YouTubeMetadata = {
-        videoId: String(metadata.videoId || ''),
-        url: String(metadata.url || url),
-        title: String(metadata.title || 'YouTube video'),
-        authorName: String(metadata.authorName || 'YouTube'),
-        thumbnailUrl: String(metadata.thumbnailUrl || ''),
-        provider: 'YouTube',
-      };
-      setMetadata(videoInfo);
-
-      // Audio extraction is requested separately so the browser receives an audio-only stream/file.
-      const extracted = await postJson('/api/youtube/extract', {
-        url: videoInfo.url,
-        format: action === 'play' ? 'best' : format,
-        bitrate: '320',
-      });
-      const audioUrl = String(extracted.audioUrl || '');
-      if (!/^https:\/\//i.test(audioUrl)) {
-        throw new Error('The audio service did not return a secure audio stream.');
-      }
-
-      const filename = String(extracted.filename || (videoInfo.title + '.' + format));
-      if (action === 'play') {
-        const item: AudioItem = {
-          id: 'yt_' + deck + '_' + videoInfo.videoId + '_' + Date.now(),
-          title: videoInfo.title,
-          artist: videoInfo.authorName,
-          album: 'YouTube',
-          duration: 0,
-          uri: audioUrl,
-          addedDate: Date.now(),
-          coverUri: videoInfo.thumbnailUrl || undefined,
-        };
-        const engine = deck === 'A' ? deckAEngine : deckBEngine;
-        loadToDeck(deck, item);
-        try {
-          await engine.play();
-        } catch {
-          // The browser may require a second explicit Play click after an async extraction request.
-        }
-        if (!engine.isPlaying) {
-          setError(isRtlAr
-            ? 'تم تحميل الصوت إلى الديك. اضغط تشغيل إذا منع المتصفح التشغيل التلقائي.'
-            : 'Audio loaded into the deck. Press PLAY if the browser blocked automatic playback.');
-        }
-      } else {
-        const anchor = document.createElement('a');
-        anchor.href = audioUrl;
-        anchor.download = filename;
-        anchor.rel = 'noopener noreferrer';
-        anchor.style.display = 'none';
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
+      const items = directVideoId ? (payload.item ? [payload.item] : []) : (payload.items || []);
+      setYtResults(items);
+      if (items.length === 0) {
+        setYtSearchError(isRtlAr ? 'لم يتم العثور على فيديوهات قابلة للتشغيل.' : 'No embeddable YouTube videos were found.');
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Could not process this YouTube link.';
-      console.error('YouTube ' + action + ' failed for Deck ' + deck + ':', error);
-      setError(message);
+      setYtSearchError(error instanceof Error ? error.message : 'YouTube search failed.');
     } finally {
-      setLoading(false);
+      setYtSearchLoading(false);
+    }
+  };
+
+  const startAutoDJ = () => {
+    const queue = ytQueueRef.current;
+    if (queue.length === 0) {
+      setYtSearchError(isRtlAr ? 'أضف أغنية واحدة على الأقل إلى قائمة Auto DJ.' : 'Add at least one video to the Auto DJ queue.');
+      return;
+    }
+    if (!ytPlayerReadyA || !ytPlayerARef.current || (queue.length > 1 && (!ytPlayerReadyB || !ytPlayerBRef.current))) {
+      setYtSearchError(isRtlAr ? 'انتظر حتى يجهز مشغلا الديكين.' : 'Wait until the deck players are ready.');
+      return;
+    }
+    ytAutoDjActiveRef.current = true;
+    setYtAutoDjActive(true);
+    ytAutoIndexRef.current = Math.min(2, queue.length);
+    ytReadyARef.current = true;
+    ytReadyBRef.current = queue.length > 1;
+    assignYouTubeToDeck('A', queue[0]);
+    if (queue[1]) {
+      assignYouTubeToDeck('B', queue[1]);
+    } else {
+      setYtVideoIdB(null);
+      setYtMetaB(null);
+      ytReadyBRef.current = false;
+    }
+    setYtPlayRequestA((request) => request + 1);
+  };
+
+  const stopAutoDJ = () => {
+    ytAutoDjActiveRef.current = false;
+    setYtAutoDjActive(false);
+    ytReadyARef.current = false;
+    ytReadyBRef.current = false;
+    ytPlayerARef.current?.pauseVideo();
+    ytPlayerBRef.current?.pauseVideo();
+    setYtPlayingA(false);
+    setYtPlayingB(false);
+    setPlayingA(false);
+    setPlayingB(false);
+  };
+
+  const playBothYouTubeDecks = () => {
+    if (!ytVideoIdA || !ytVideoIdB || !ytPlayerARef.current || !ytPlayerBRef.current) {
+      setYtSearchError(isRtlAr ? 'حمّل فيديو في كل ديك أولاً.' : 'Load a video into both decks first.');
+      return;
+    }
+    onPauseMainPlayer();
+    ytPlayerARef.current.playVideo();
+    ytPlayerBRef.current.playVideo();
+  };
+
+  const handleYouTubePlayerState = (deck: 'A' | 'B', state: number) => {
+    const isPlaying = state === 1;
+    if (deck === 'A') {
+      setYtPlayingA(isPlaying);
+      if (ytVideoIdARef.current) setPlayingA(isPlaying);
+    } else {
+      setYtPlayingB(isPlaying);
+      if (ytVideoIdBRef.current) setPlayingB(isPlaying);
+    }
+
+    if (state !== 0 || !ytAutoDjActiveRef.current) return;
+    const nextDeck = deck === 'A' ? 'B' : 'A';
+    const nextReady = nextDeck === 'A' ? ytReadyARef.current : ytReadyBRef.current;
+    const nextPlayer = nextDeck === 'A' ? ytPlayerARef.current : ytPlayerBRef.current;
+    if (!nextReady || !nextPlayer) {
+      ytAutoDjActiveRef.current = false;
+      setYtAutoDjActive(false);
+      return;
+    }
+
+    nextPlayer.playVideo();
+    if (nextDeck === 'A') {
+      ytReadyARef.current = false;
+      setYtPlayingA(true);
+      setPlayingA(true);
+    } else {
+      ytReadyBRef.current = false;
+      setYtPlayingB(true);
+      setPlayingB(true);
+    }
+
+    const nextItem = ytQueueRef.current[ytAutoIndexRef.current];
+    if (nextItem) {
+      assignYouTubeToDeck(deck, nextItem);
+      if (deck === 'A') ytReadyARef.current = true;
+      else ytReadyBRef.current = true;
+      ytAutoIndexRef.current += 1;
+    } else if (deck === 'A') {
+      ytReadyARef.current = false;
+    } else {
+      ytReadyBRef.current = false;
     }
   };
 
@@ -211,8 +464,12 @@ export const DJMixerScreen: React.FC<Props> = ({
     const handleRemoteClaim = () => {
       deckAEngine.pause();
       deckBEngine.pause();
+      ytPlayerARef.current?.pauseVideo();
+      ytPlayerBRef.current?.pauseVideo();
       setPlayingA(false);
       setPlayingB(false);
+      setYtPlayingA(false);
+      setYtPlayingB(false);
     };
     window.addEventListener('dj-remote-audio-claimed', handleRemoteClaim);
     return () => {
@@ -223,19 +480,22 @@ export const DJMixerScreen: React.FC<Props> = ({
   // Subscribe to Deck A & Deck B updates
   useEffect(() => {
     const syncDecks = () => {
-      setSongA(deckAEngine.currentTrack);
-      setPlayingA(deckAEngine.isPlaying);
-      setPosAMs(deckAEngine.currentTimeMs);
-      setDurAMs(deckAEngine.durationMs);
-      setSpeedA(deckAEngine.pitch);
-      setLoopA(deckAEngine.loopBeats > 0);
-
-      setSongB(deckBEngine.currentTrack);
-      setPlayingB(deckBEngine.isPlaying);
-      setPosBMs(deckBEngine.currentTimeMs);
-      setDurBMs(deckBEngine.durationMs);
-      setSpeedB(deckBEngine.pitch);
-      setLoopB(deckBEngine.loopBeats > 0);
+      if (!ytVideoIdARef.current) {
+        setSongA(deckAEngine.currentTrack);
+        setPlayingA(deckAEngine.isPlaying);
+        setPosAMs(deckAEngine.currentTimeMs);
+        setDurAMs(deckAEngine.durationMs);
+        setSpeedA(deckAEngine.pitch);
+        setLoopA(deckAEngine.loopBeats > 0);
+      }
+      if (!ytVideoIdBRef.current) {
+        setSongB(deckBEngine.currentTrack);
+        setPlayingB(deckBEngine.isPlaying);
+        setPosBMs(deckBEngine.currentTimeMs);
+        setDurBMs(deckBEngine.durationMs);
+        setSpeedB(deckBEngine.pitch);
+        setLoopB(deckBEngine.loopBeats > 0);
+      }
     };
     const unsubA = deckAEngine.subscribe(syncDecks);
     const unsubB = deckBEngine.subscribe(syncDecks);
@@ -255,6 +515,8 @@ export const DJMixerScreen: React.FC<Props> = ({
     deckBEngine.setDeckVolume(volB);
     deckAEngine.setCrossfadeVolume(gainA);
     deckBEngine.setCrossfadeVolume(gainB);
+    ytPlayerARef.current?.setVolume(Math.round(volA * gainA * 100));
+    ytPlayerBRef.current?.setVolume(Math.round(volB * gainB * 100));
   }, [crossfader, volA, volB]);
 
   // Handle external load requests from Library / Online Music
@@ -267,10 +529,20 @@ export const DJMixerScreen: React.FC<Props> = ({
   const loadToDeck = (deck: 'A' | 'B', item: AudioItem) => {
     onPauseMainPlayer();
     if (deck === 'A') {
+      ytPlayerARef.current?.stopVideo();
+      setYtVideoIdA(null);
+      setYtMetaA(null);
+      setYtPlayingA(false);
+      ytReadyARef.current = false;
       deckAEngine.loadTrack(item);
       setSongA(item);
       setPosAMs(0);
     } else {
+      ytPlayerBRef.current?.stopVideo();
+      setYtVideoIdB(null);
+      setYtMetaB(null);
+      setYtPlayingB(false);
+      ytReadyBRef.current = false;
       deckBEngine.loadTrack(item);
       setSongB(item);
       setPosBMs(0);
@@ -301,6 +573,18 @@ export const DJMixerScreen: React.FC<Props> = ({
   const togglePlayDeck = (deck: 'A' | 'B') => {
     onPauseMainPlayer();
     if (deck === 'A') {
+      if (ytVideoIdARef.current) {
+        if (ytPlayingA) {
+          ytPlayerARef.current?.pauseVideo();
+          setYtPlayingA(false);
+          setPlayingA(false);
+        } else if (ytPlayerARef.current) {
+          ytPlayerARef.current.playVideo();
+          setYtPlayingA(true);
+          setPlayingA(true);
+        }
+        return;
+      }
       if (!deckAEngine.currentTrack && tracks.length > 0) {
         loadToDeck('A', tracks[0]);
       }
@@ -317,6 +601,18 @@ export const DJMixerScreen: React.FC<Props> = ({
         });
       }
     } else {
+      if (ytVideoIdBRef.current) {
+        if (ytPlayingB) {
+          ytPlayerBRef.current?.pauseVideo();
+          setYtPlayingB(false);
+          setPlayingB(false);
+        } else if (ytPlayerBRef.current) {
+          ytPlayerBRef.current.playVideo();
+          setYtPlayingB(true);
+          setPlayingB(true);
+        }
+        return;
+      }
       if (!deckBEngine.currentTrack && tracks.length > 0) {
         loadToDeck('B', tracks[Math.min(1, tracks.length - 1)]);
       }
@@ -375,7 +671,7 @@ export const DJMixerScreen: React.FC<Props> = ({
   return (
     <div
       data-testid="dj-mixer-full-viewport"
-      className="flex-1 h-full w-full overflow-y-auto lg:overflow-hidden bg-slate-950 text-white grid grid-cols-1 lg:grid-cols-12 gap-3 p-3 select-none"
+      className="flex-1 h-full w-full overflow-y-auto lg:overflow-y-auto lg:overflow-x-hidden bg-slate-950 text-white grid grid-cols-1 lg:grid-cols-12 gap-3 p-3 select-none"
     >
       {/* Hidden local file inputs */}
       <input
@@ -393,10 +689,83 @@ export const DJMixerScreen: React.FC<Props> = ({
         onChange={(e) => void handleLocalFilePick('B', e)}
       />
 
+      <section data-testid="youtube-dj-console" className="lg:col-span-12 rounded-2xl border border-red-500/25 bg-slate-900/95 p-3 shadow-lg">
+        <div className="flex flex-col xl:flex-row gap-2">
+          <div className="flex flex-1 min-w-0 gap-2">
+            <input type="text" value={ytQuery} maxLength={160}
+              onChange={(event) => setYtQuery(event.target.value)}
+              onKeyDown={(event) => { if (event.key === 'Enter') void searchYouTube(); }}
+              placeholder={isRtlAr ? 'ابحث باسم الأغنية أو الصق رابط YouTube...' : 'Search a song or paste a YouTube link...'}
+              className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-red-400"
+              aria-label={isRtlAr ? 'بحث يوتيوب' : 'YouTube search'} />
+            <button type="button" onClick={() => void searchYouTube()} disabled={ytSearchLoading || !ytQuery.trim()}
+              className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-extrabold whitespace-nowrap">
+              {ytSearchLoading ? (isRtlAr ? 'بحث...' : 'Searching...') : (isRtlAr ? 'بحث يوتيوب' : 'Search YouTube')}
+            </button>
+          </div>
+          <div className="flex gap-2">
+            <select value={ytAutomationMode} onChange={(event) => setYtAutomationMode(event.target.value as typeof ytAutomationMode)}
+              className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-xs text-white">
+              <option value="manual">{isRtlAr ? 'يدوي: اختر الديك' : 'Manual: choose deck'}</option>
+              <option value="auto-a">{isRtlAr ? 'تعيين تلقائي للديك A' : 'Auto assign Deck A'}</option>
+              <option value="auto-b">{isRtlAr ? 'تعيين تلقائي للديك B' : 'Auto assign Deck B'}</option>
+              <option value="fill-both">{isRtlAr ? 'ملء الديكين بالتتابع' : 'Auto fill both decks'}</option>
+              <option value="auto-dj">{isRtlAr ? 'Auto DJ: التبديل بين A وB' : 'Auto DJ: alternate A / B'}</option>
+              <option value="mix-both">{isRtlAr ? 'تشغيل ومزج الديكين' : 'Two-deck mix'}</option>
+            </select>
+            {(ytAutomationMode === 'manual' || ytAutomationMode === 'mix-both') && (
+              <select value={ytTargetDeck} onChange={(event) => setYtTargetDeck(event.target.value as 'A' | 'B')}
+                className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-xs text-white">
+                <option value="A">Deck A</option><option value="B">Deck B</option>
+              </select>
+            )}
+          </div>
+        </div>
+        {ytSearchError && <p role="status" className="mt-2 text-xs text-amber-300">{ytSearchError}</p>}
+        {ytResults.length > 0 && (
+          <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2 max-h-52 overflow-y-auto pr-1">
+            {ytResults.map((item) => (
+              <div key={item.id} className="min-w-0 flex gap-2 rounded-xl bg-slate-950 border border-slate-800 p-2">
+                {item.thumbnail ? <img src={item.thumbnail} alt="" className="w-16 h-12 rounded object-cover shrink-0" loading="lazy" /> : null}
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-bold text-white leading-snug line-clamp-2">{item.title}</div>
+                  <div className="text-[10px] text-slate-400 truncate mt-1">{item.channel}</div>
+                  <div className="flex flex-wrap gap-1 mt-2">
+                    {(ytAutomationMode === 'manual' || ytAutomationMode === 'mix-both') ? (
+                      <>
+                        <button type="button" onClick={() => assignYouTubeToDeck('A', item)} className="px-2 py-1 rounded bg-cyan-600/25 text-cyan-200 text-[10px] font-bold">Load A</button>
+                        <button type="button" onClick={() => assignYouTubeToDeck('B', item)} className="px-2 py-1 rounded bg-pink-600/25 text-pink-200 text-[10px] font-bold">Load B</button>
+                      </>
+                    ) : (
+                      <button type="button" onClick={() => selectYouTubeResult(item)} className="px-2 py-1 rounded bg-red-600/25 hover:bg-red-600/40 text-red-200 text-[10px] font-bold">
+                        {ytAutomationMode === 'auto-a' ? 'Load to A' : ytAutomationMode === 'auto-b' ? 'Load to B' : ytAutomationMode === 'fill-both' ? ('Fill Deck ' + ytFillNextDeck) : (isRtlAr ? 'إضافة لقائمة Auto DJ' : 'Add to Auto DJ')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2">
+          <div className="text-[10px] text-slate-400">
+            {isRtlAr ? 'التشغيل داخل مشغلات YouTube الرسمية الظاهرة. مستوى الصوت والكروس فيدر يعملان؛ مؤثرات EQ والسرعة تعمل مع الملفات المحلية فقط.' : 'Playback uses the visible official YouTube players. Deck gain and crossfader work; DSP, EQ and pitch remain for local audio.'}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {ytAutomationMode === 'auto-dj' && <button type="button" onClick={startAutoDJ} disabled={ytQueue.length === 0 || ytAutoDjActive} className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold">{isRtlAr ? 'ابدأ Auto DJ' : 'Start Auto DJ'}</button>}
+            {ytAutomationMode === 'mix-both' && <button type="button" onClick={playBothYouTubeDecks} disabled={!ytVideoIdA || !ytVideoIdB} className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold">{isRtlAr ? 'تشغيل الديكين' : 'Play both decks'}</button>}
+            {ytAutoDjActive && <button type="button" onClick={stopAutoDJ} className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-extrabold">{isRtlAr ? 'إيقاف Auto DJ' : 'Stop Auto DJ'}</button>}
+            <span className="px-2 py-1.5 rounded-lg bg-slate-950 text-slate-300 text-[10px]">{isRtlAr ? 'قائمة Auto DJ: ' : 'Auto DJ queue: '}{ytQueue.length}</span>
+            <button type="button" onClick={() => { if (!ytAutoDjActive) { ytQueueRef.current = []; setYtQueue([]); } }} disabled={ytAutoDjActive || ytQueue.length === 0} className="px-2 py-1.5 rounded-lg bg-slate-800 disabled:opacity-40 text-slate-300 text-[10px] font-bold">{isRtlAr ? 'مسح القائمة' : 'Clear queue'}</button>
+          </div>
+        </div>
+        {ytQueue.length > 0 && <div className="mt-2 flex gap-2 overflow-x-auto">{ytQueue.slice(0, 8).map((item, index) => <span key={item.id + '-' + index} className="max-w-52 shrink-0 truncate rounded bg-slate-950 px-2 py-1 text-[10px] text-slate-300">{index + 1}. {item.title}</span>)}</div>}
+      </section>
+
       {/* ==================== DECK A (LEFT 4 COLS) ==================== */}
       <div
         data-testid="dj-deck-a-panel"
-        className="lg:col-span-4 h-full min-h-[500px] lg:min-h-0 bg-slate-900/95 border border-cyan-500/35 rounded-2xl p-3 flex flex-col justify-between gap-2.5 overflow-hidden shadow-xl"
+        className="lg:col-span-4 h-full min-h-[500px] lg:min-h-0 bg-slate-900/95 border border-cyan-500/35 rounded-2xl p-3 flex flex-col justify-between gap-2.5 overflow-y-auto overflow-x-hidden shadow-xl"
       >
         {/* Deck A Header & Track Loader */}
         <div className="flex items-center justify-between gap-2 bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2 shrink-0">
@@ -409,7 +778,7 @@ export const DJMixerScreen: React.FC<Props> = ({
                 {songA ? songA.title : isRtlAr ? 'اختر مقطعاً لـ Deck A' : 'Load Track to Deck A'}
               </div>
               <div className="text-[11px] text-cyan-300/90 font-mono truncate">
-                {formatMs(posAMs)} / {formatMs(durAMs)} • {((deckAEngine.currentBpm || 128) * speedA).toFixed(1)} BPM
+                {ytMetaA ? (isRtlAr ? 'مشغل YouTube الرسمي' : 'Official YouTube player') : (formatMs(posAMs) + ' / ' + formatMs(durAMs) + ' • ' + ((deckAEngine.currentBpm || 128) * speedA).toFixed(1) + ' BPM')}
               </div>
             </div>
           </div>
@@ -430,59 +799,18 @@ export const DJMixerScreen: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* YouTube Audio Loader - Deck A */}
-        <div className="bg-slate-950/90 border border-cyan-500/30 rounded-xl px-2.5 py-2 shrink-0 flex flex-col gap-1.5">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <input
-              type="url"
-              inputMode="url"
-              placeholder={isRtlAr ? 'الصق رابط فيديو YouTube هنا...' : 'Paste a YouTube video link...'}
-              value={ytUrlA}
-              onChange={(e) => { setYtUrlA(e.target.value); setYtErrorA(''); }}
-              onKeyDown={(e) => { if (e.key === 'Enter') void handleYouTubeAction('A', 'play'); }}
-              className="flex-1 min-w-[115px] bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
-              aria-label={isRtlAr ? 'رابط فيديو يوتيوب للديك A' : 'YouTube link for Deck A'}
-            />
-            <select
-              value={ytFormatA}
-              onChange={(e) => setYtFormatA(e.target.value as 'mp3' | 'ogg' | 'wav' | 'opus')}
-              className="bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1.5 text-[10px] text-cyan-200"
-              aria-label={isRtlAr ? 'صيغة تنزيل الصوت للديك A' : 'Deck A audio download format'}
-            >
-              <option value="mp3">MP3</option>
-              <option value="wav">WAV</option>
-              <option value="ogg">OGG</option>
-              <option value="opus">OPUS</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => void handleYouTubeAction('A', 'play')}
-              disabled={ytLoadingA || !ytUrlA.trim()}
-              className="px-2 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-[10px] font-bold text-white transition whitespace-nowrap"
-            >
-              {ytLoadingA ? '...' : (isRtlAr ? 'تشغيل' : 'Play audio')}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleYouTubeAction('A', 'download')}
-              disabled={ytLoadingA || !ytUrlA.trim()}
-              className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-[10px] font-bold text-cyan-300 border border-slate-700 transition whitespace-nowrap"
-            >
-              {isRtlAr ? ('تنزيل ' + ytFormatA.toUpperCase()) : ('Download ' + ytFormatA.toUpperCase())}
-            </button>
-          </div>
-          {ytMetaA && (
-            <div className="flex items-center gap-2 min-w-0">
-              {ytMetaA.thumbnailUrl && <img src={ytMetaA.thumbnailUrl} alt="" className="w-10 h-7 rounded object-cover shrink-0" referrerPolicy="no-referrer" />}
-              <div className="min-w-0">
-                <div className="text-[10px] text-white font-bold truncate">{ytMetaA.title}</div>
-                <div className="text-[9px] text-cyan-300 truncate">{ytMetaA.authorName}</div>
-              </div>
-            </div>
-          )}
-          {ytErrorA && <div role="status" className="text-[10px] text-amber-300 leading-snug">{ytErrorA}</div>}
+        <div className="shrink-0 rounded-xl border border-cyan-500/30 bg-slate-950/90 p-2">
+          <YouTubeDeckEmbed deck="A" videoId={ytVideoIdA} playRequest={ytPlayRequestA}
+            onReady={(player) => {
+              ytPlayerARef.current = player;
+              setYtPlayerReadyA(true);
+              const gain = crossfader <= 0 ? 1 : Math.max(0, 1 - crossfader);
+              player.setVolume(Math.round(volA * gain * 100));
+            }}
+            onStateChange={(state) => handleYouTubePlayerState('A', state)}
+            onError={(code) => setYtSearchError(isRtlAr ? ('تعذر تشغيل فيديو Deck A (رمز ' + code + ').') : ('Deck A YouTube player error (' + code + ').'))} />
+          {ytMetaA ? <div className="mt-1 truncate text-[10px] font-bold text-cyan-200">{ytMetaA.title} · {ytMetaA.authorName}</div> : <div className="mt-1 text-[10px] text-slate-500">{isRtlAr ? 'اختر نتيجة من البحث لتحميل Deck A.' : 'Choose a search result above to load Deck A.'}</div>}
         </div>
-
         {/* Deck A Jog Wheel + Pitch/Tempo Fader */}
         <div className="flex items-center justify-around gap-3 py-1 flex-1 min-h-[140px]">
           <div
@@ -509,6 +837,7 @@ export const DJMixerScreen: React.FC<Props> = ({
                 {isRtlAr ? 'السرعة' : 'TEMPO'}
               </span>
               <button
+                disabled={Boolean(ytVideoIdA)}
                 onClick={() => {
                   setSpeedA(1);
                   deckAEngine.setPitch(1);
@@ -525,6 +854,7 @@ export const DJMixerScreen: React.FC<Props> = ({
               max={1.5}
               step={0.01}
               value={speedA}
+              disabled={Boolean(ytVideoIdA)}
               onChange={(e) => {
                 const v = Number(e.target.value);
                 setSpeedA(v);
@@ -856,7 +1186,7 @@ export const DJMixerScreen: React.FC<Props> = ({
       {/* ==================== DECK B (RIGHT 4 COLS) ==================== */}
       <div
         data-testid="dj-deck-b-panel"
-        className="lg:col-span-4 h-full min-h-[500px] lg:min-h-0 bg-slate-900/95 border border-pink-500/35 rounded-2xl p-3 flex flex-col justify-between gap-2.5 overflow-hidden shadow-xl"
+        className="lg:col-span-4 h-full min-h-[500px] lg:min-h-0 bg-slate-900/95 border border-pink-500/35 rounded-2xl p-3 flex flex-col justify-between gap-2.5 overflow-y-auto overflow-x-hidden shadow-xl"
       >
         {/* Deck B Header & Track Loader */}
         <div className="flex items-center justify-between gap-2 bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2 shrink-0">
@@ -869,7 +1199,7 @@ export const DJMixerScreen: React.FC<Props> = ({
                 {songB ? songB.title : isRtlAr ? 'اختر مقطعاً لـ Deck B' : 'Load Track to Deck B'}
               </div>
               <div className="text-[11px] text-pink-300/90 font-mono truncate">
-                {formatMs(posBMs)} / {formatMs(durBMs)} • {((deckBEngine.currentBpm || 128) * speedB).toFixed(1)} BPM
+                {ytMetaB ? (isRtlAr ? 'مشغل YouTube الرسمي' : 'Official YouTube player') : (formatMs(posBMs) + ' / ' + formatMs(durBMs) + ' • ' + ((deckBEngine.currentBpm || 128) * speedB).toFixed(1) + ' BPM')}
               </div>
             </div>
           </div>
@@ -890,59 +1220,18 @@ export const DJMixerScreen: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* YouTube Audio Loader - Deck B */}
-        <div className="bg-slate-950/90 border border-pink-500/30 rounded-xl px-2.5 py-2 shrink-0 flex flex-col gap-1.5">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <input
-              type="url"
-              inputMode="url"
-              placeholder={isRtlAr ? 'الصق رابط فيديو YouTube هنا...' : 'Paste a YouTube video link...'}
-              value={ytUrlB}
-              onChange={(e) => { setYtUrlB(e.target.value); setYtErrorB(''); }}
-              onKeyDown={(e) => { if (e.key === 'Enter') void handleYouTubeAction('B', 'play'); }}
-              className="flex-1 min-w-[115px] bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-white placeholder-slate-500 focus:outline-none focus:border-pink-400"
-              aria-label={isRtlAr ? 'رابط فيديو يوتيوب للديك B' : 'YouTube link for Deck B'}
-            />
-            <select
-              value={ytFormatB}
-              onChange={(e) => setYtFormatB(e.target.value as 'mp3' | 'ogg' | 'wav' | 'opus')}
-              className="bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1.5 text-[10px] text-pink-200"
-              aria-label={isRtlAr ? 'صيغة تنزيل الصوت للديك B' : 'Deck B audio download format'}
-            >
-              <option value="mp3">MP3</option>
-              <option value="wav">WAV</option>
-              <option value="ogg">OGG</option>
-              <option value="opus">OPUS</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => void handleYouTubeAction('B', 'play')}
-              disabled={ytLoadingB || !ytUrlB.trim()}
-              className="px-2 py-1.5 rounded-lg bg-pink-600 hover:bg-pink-500 disabled:opacity-50 text-[10px] font-bold text-white transition whitespace-nowrap"
-            >
-              {ytLoadingB ? '...' : (isRtlAr ? 'تشغيل' : 'Play audio')}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleYouTubeAction('B', 'download')}
-              disabled={ytLoadingB || !ytUrlB.trim()}
-              className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-[10px] font-bold text-pink-200 border border-slate-700 transition whitespace-nowrap"
-            >
-              {isRtlAr ? ('تنزيل ' + ytFormatB.toUpperCase()) : ('Download ' + ytFormatB.toUpperCase())}
-            </button>
-          </div>
-          {ytMetaB && (
-            <div className="flex items-center gap-2 min-w-0">
-              {ytMetaB.thumbnailUrl && <img src={ytMetaB.thumbnailUrl} alt="" className="w-10 h-7 rounded object-cover shrink-0" referrerPolicy="no-referrer" />}
-              <div className="min-w-0">
-                <div className="text-[10px] text-white font-bold truncate">{ytMetaB.title}</div>
-                <div className="text-[9px] text-pink-300 truncate">{ytMetaB.authorName}</div>
-              </div>
-            </div>
-          )}
-          {ytErrorB && <div role="status" className="text-[10px] text-amber-300 leading-snug">{ytErrorB}</div>}
+        <div className="shrink-0 rounded-xl border border-pink-500/30 bg-slate-950/90 p-2">
+          <YouTubeDeckEmbed deck="B" videoId={ytVideoIdB} playRequest={0}
+            onReady={(player) => {
+              ytPlayerBRef.current = player;
+              setYtPlayerReadyB(true);
+              const gain = crossfader >= 0 ? 1 : Math.max(0, 1 + crossfader);
+              player.setVolume(Math.round(volB * gain * 100));
+            }}
+            onStateChange={(state) => handleYouTubePlayerState('B', state)}
+            onError={(code) => setYtSearchError(isRtlAr ? ('تعذر تشغيل فيديو Deck B (رمز ' + code + ').') : ('Deck B YouTube player error (' + code + ').'))} />
+          {ytMetaB ? <div className="mt-1 truncate text-[10px] font-bold text-pink-200">{ytMetaB.title} · {ytMetaB.authorName}</div> : <div className="mt-1 text-[10px] text-slate-500">{isRtlAr ? 'اختر نتيجة من البحث لتحميل Deck B.' : 'Choose a search result above to load Deck B.'}</div>}
         </div>
-
         {/* Deck B Jog Wheel + Pitch/Tempo Fader */}
         <div className="flex items-center justify-around gap-3 py-1 flex-1 min-h-[140px]">
           <div
@@ -969,6 +1258,7 @@ export const DJMixerScreen: React.FC<Props> = ({
                 {isRtlAr ? 'السرعة' : 'TEMPO'}
               </span>
               <button
+                disabled={Boolean(ytVideoIdB)}
                 onClick={() => {
                   setSpeedB(1);
                   deckBEngine.setPitch(1);
@@ -985,6 +1275,7 @@ export const DJMixerScreen: React.FC<Props> = ({
               max={1.5}
               step={0.01}
               value={speedB}
+              disabled={Boolean(ytVideoIdB)}
               onChange={(e) => {
                 const v = Number(e.target.value);
                 setSpeedB(v);
