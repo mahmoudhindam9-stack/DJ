@@ -259,7 +259,7 @@ export const DJMixerScreen: React.FC<Props> = ({
   return (
     <div
       data-testid="dj-mixer-full-viewport"
-      className="flex-1 h-full w-full overflow-y-auto lg:overflow-hidden bg-slate-950 text-white grid grid-cols-1 lg:grid-cols-12 gap-3 p-3 select-none"
+      className="flex-1 h-full w-full overflow-y-auto bg-slate-950 text-white grid grid-cols-1 lg:grid-cols-12 gap-3 p-3 select-none"
     >
       {/* Hidden local file inputs */}
       <input
