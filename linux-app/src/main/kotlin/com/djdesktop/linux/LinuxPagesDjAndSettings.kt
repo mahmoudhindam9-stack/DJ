@@ -299,6 +299,10 @@ private fun ProDeckPanel(
 ) {
     var showTrackMenu by remember { mutableStateOf(false) }
     var cueAssignMode by remember { mutableStateOf(false) }
+    var youtubeInputUrl by remember { mutableStateOf("") }
+    var isYoutubeLoading by remember { mutableStateOf(false) }
+    var youtubeStatusMessage by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
 
     val cueColors = remember {
         listOf(0xFF3E8BFFFF, 0xFF19C37DFF, 0xFFFFB020FF, 0xFFFF4D6DFF)
@@ -383,6 +387,94 @@ private fun ProDeckPanel(
                                     }
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            // YouTube URL Direct Streaming & MP3 Download Row
+            Surface(color = panelRaisedColor, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = youtubeInputUrl,
+                            onValueChange = { youtubeInputUrl = it },
+                            modifier = Modifier.weight(1f).height(46.dp),
+                            singleLine = true,
+                            shape = RoundedCornerShape(8.dp),
+                            placeholder = { Text(if (isArabic) "الصق رابط يوتيوب هنا..." else "Paste YouTube URL here...", fontSize = 10.sp) }
+                        )
+                        Button(
+                            onClick = {
+                                val u = youtubeInputUrl.trim()
+                                if (DesktopYouTubeEngine.isYouTubeUrl(u)) {
+                                    scope.launch {
+                                        isYoutubeLoading = true
+                                        youtubeStatusMessage = if (isArabic) "جارٍ جلب صوت يوتيوب..." else "Resolving YouTube audio..."
+                                        runCatching {
+                                            val ytTrack = DesktopYouTubeEngine.fetchYouTubeMetadata(u)
+                                            val cues = libraryStore.loadHotCues(ytTrack.id)
+                                            engine.loadTrack(ytTrack, cues, autoPlay = true)
+                                            youtubeStatusMessage = if (isArabic) "تم التشغيل بنجاح!" else "Playing!"
+                                            youtubeInputUrl = ""
+                                        }.onFailure { err ->
+                                            youtubeStatusMessage = err.message ?: "Failed"
+                                        }
+                                        isYoutubeLoading = false
+                                    }
+                                } else {
+                                    youtubeStatusMessage = if (isArabic) "رابط يوتيوب غير صالح" else "Invalid YouTube link"
+                                }
+                            },
+                            enabled = !isYoutubeLoading && youtubeInputUrl.isNotBlank(),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(14.dp))
+                            Text(if (isArabic) "تشغيل يوتيوب" else "YT Play", fontSize = 10.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val u = youtubeInputUrl.trim()
+                                if (DesktopYouTubeEngine.isYouTubeUrl(u)) {
+                                    scope.launch {
+                                        isYoutubeLoading = true
+                                        youtubeStatusMessage = if (isArabic) "جارٍ التنزيل MP3..." else "Downloading MP3..."
+                                        runCatching {
+                                            val mp3File = DesktopYouTubeEngine.downloadYouTubeAsMp3(u)
+                                            if (mp3File != null && mp3File.isFile) {
+                                                val localTrack = DesktopLibrary.fromFiles(listOf(mp3File)).firstOrNull()
+                                                if (localTrack != null) {
+                                                    engine.loadTrack(localTrack, emptyList(), autoPlay = false)
+                                                }
+                                                youtubeStatusMessage = if (isArabic) "تم التنزيل: ${mp3File.name}" else "Downloaded MP3!"
+                                                youtubeInputUrl = ""
+                                            }
+                                        }.onFailure { err ->
+                                            youtubeStatusMessage = err.message ?: "Download failed"
+                                        }
+                                        isYoutubeLoading = false
+                                    }
+                                } else {
+                                    youtubeStatusMessage = if (isArabic) "رابط يوتيوب غير صالح" else "Invalid YouTube link"
+                                }
+                            },
+                            enabled = !isYoutubeLoading && youtubeInputUrl.isNotBlank(),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Filled.Download, null, modifier = Modifier.size(14.dp))
+                            Text("MP3", fontSize = 10.sp)
+                        }
+                    }
+                    if (isYoutubeLoading || youtubeStatusMessage.isNotBlank()) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (isYoutubeLoading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Text(
+                                youtubeStatusMessage,
+                                fontSize = 10.sp,
+                                color = if (youtubeStatusMessage.contains("Failed") || youtubeStatusMessage.contains("غير صالح")) MaterialTheme.colorScheme.error else accentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
