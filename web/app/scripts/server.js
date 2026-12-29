@@ -1196,217 +1196,12 @@ function readJsonBody(req, maxBytes = 4096) {
 }
 
 
-function normalizeYouTubeUrl(raw) {
-  const input = String(raw || '').trim();
-  if (!input || input.length > 2048) throw Object.assign(new Error('Paste a valid YouTube video link.'), { statusCode: 400 });
-  let parsed;
-  try {
-    parsed = new URL(input);
-  } catch {
-    throw Object.assign(new Error('The YouTube link is not a valid URL.'), { statusCode: 400 });
-  }
-
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw Object.assign(new Error('Only HTTP or HTTPS YouTube links are supported.'), { statusCode: 400 });
-  }
-
-  const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
-  const allowedHosts = new Set(['youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be']);
-  if (!allowedHosts.has(host)) {
-    throw Object.assign(new Error('Use a YouTube link from youtube.com or youtu.be.'), { statusCode: 400 });
-  }
-
-  const segments = parsed.pathname.split('/').filter(Boolean);
-  let videoId = parsed.searchParams.get('v') || '';
-  if (host === 'youtu.be') videoId = segments[0] || '';
-  if (!videoId && ['shorts', 'embed', 'live', 'v'].includes(segments[0])) videoId = segments[1] || '';
-
-  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
-    throw Object.assign(new Error('The link does not contain a valid YouTube video ID.'), { statusCode: 400 });
-  }
-
-  return {
-    videoId,
-    canonicalUrl: 'https://www.youtube.com/watch?v=' + videoId,
-  };
-}
-
-async function fetchYouTubeMetadata(canonicalUrl, videoId) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
-  let response;
-  try {
-    const endpoint = new URL('https://www.youtube.com/oembed');
-    endpoint.searchParams.set('url', canonicalUrl);
-    endpoint.searchParams.set('format', 'json');
-    response = await fetch(endpoint, {
-      signal: controller.signal,
-      headers: { Accept: 'application/json', 'User-Agent': 'DJ Desktop Studio/1.0' },
-    });
-  } catch (error) {
-    const message = error?.name === 'AbortError'
-      ? 'YouTube did not respond in time while reading the video details.'
-      : 'Could not contact YouTube to read the video details.';
-    throw Object.assign(new Error(message), { statusCode: 502 });
-  } finally {
-    clearTimeout(timer);
-  }
-
-  if (!response.ok) {
-    throw Object.assign(
-      new Error(response.status === 404
-        ? 'YouTube could not find this video. It may be private, removed, or unavailable.'
-        : 'YouTube rejected the video details request (HTTP ' + response.status + ').'),
-      { statusCode: response.status === 404 ? 404 : 502 }
-    );
-  }
-
-  const data = await response.json();
-  return {
-    videoId,
-    url: canonicalUrl,
-    title: String(data.title || 'YouTube video').slice(0, 300),
-    authorName: String(data.author_name || 'YouTube').slice(0, 160),
-    thumbnailUrl: String(data.thumbnail_url || ''),
-    provider: 'YouTube',
-  };
-}
-
-function getCobaltConfig() {
-  const configured = String(process.env.COBALT_API_URL || '').trim();
-  if (!configured) {
-    throw Object.assign(
-      new Error('Video details were found, but audio extraction is not configured on this server yet. Add a self-hosted Cobalt API URL as COBALT_API_URL in Vercel.'),
-      { statusCode: 503 }
-    );
-  }
-
-  let parsed;
-  try {
-    parsed = new URL(configured);
-  } catch {
-    throw Object.assign(new Error('COBALT_API_URL is invalid. It must be the HTTPS address of your Cobalt instance.'), { statusCode: 503 });
-  }
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.search || parsed.hash) {
-    throw Object.assign(new Error('COBALT_API_URL must be a public HTTPS origin without credentials, query parameters, or fragments.'), { statusCode: 503 });
-  }
-  parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
-  return {
-    baseUrl: parsed.toString().replace(/\/+$/, ''),
-    origin: parsed.origin,
-    apiKey: String(process.env.COBALT_API_KEY || '').trim(),
-  };
-}
-
-async function requestYouTubeAudio(canonicalUrl, format, bitrate) {
-  const config = getCobaltConfig();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 45000);
-  const headers = {
-    Accept: 'application/json',
-    'Content-Type': 'application/json',
-  };
-  if (config.apiKey) headers.Authorization = 'Api-Key ' + config.apiKey;
-
-  let response;
-  try {
-    response = await fetch(config.baseUrl + '/', {
-      method: 'POST',
-      signal: controller.signal,
-      headers,
-      body: JSON.stringify({
-        url: canonicalUrl,
-        downloadMode: 'audio',
-        audioFormat: format,
-        audioBitrate: String(bitrate),
-        filenameStyle: 'pretty',
-        alwaysProxy: true,
-      }),
-    });
-  } catch (error) {
-    const message = error?.name === 'AbortError'
-      ? 'The audio extraction service took too long to respond.'
-      : 'Could not connect to the configured audio extraction service.';
-    throw Object.assign(new Error(message), { statusCode: 502 });
-  } finally {
-    clearTimeout(timer);
-  }
-
-  let payload;
-  try {
-    payload = await response.json();
-  } catch {
-    throw Object.assign(new Error('The audio extraction service returned an invalid response.'), { statusCode: 502 });
-  }
-
-  if (!response.ok || payload?.status === 'error') {
-    const code = String(payload?.error?.code || '');
-    const message = code
-      ? 'Audio extraction failed (' + code + '). Check that the video is public and that the configured Cobalt instance supports YouTube.'
-      : 'Audio extraction failed (HTTP ' + response.status + ').';
-    throw Object.assign(new Error(message), { statusCode: response.status === 429 ? 429 : 502 });
-  }
-
-  if (!['tunnel', 'redirect'].includes(String(payload?.status || '')) || !payload?.url) {
-    throw Object.assign(new Error('The audio extraction service did not return a downloadable audio stream.'), { statusCode: 502 });
-  }
-
-  const mediaUrl = new URL(String(payload.url), config.origin + '/');
-  if (mediaUrl.protocol !== 'https:' || mediaUrl.username || mediaUrl.password) {
-    throw Object.assign(new Error('The audio extraction service returned an unsafe media URL.'), { statusCode: 502 });
-  }
-  if (payload.status === 'tunnel' && mediaUrl.origin !== config.origin) {
-    throw Object.assign(new Error('The audio extraction tunnel did not point to the configured Cobalt server.'), { statusCode: 502 });
-  }
-  if (payload.status === 'redirect' && !isAllowedAudioUrl(mediaUrl.toString())) {
-    throw Object.assign(new Error('The audio extraction service returned an unsupported media host.'), { statusCode: 502 });
-  }
-
-  const fallbackExtension = format === 'best' ? 'mp3' : format;
-  let filename = String(payload.filename || 'YouTube audio').trim();
-  filename = filename.replace(/[\\/:*?"<>|\u0000-\u001F]/g, '_').slice(0, 180) || 'YouTube audio';
-  if (!/\.[a-z0-9]{2,5}$/i.test(filename)) filename += '.' + fallbackExtension;
-
-  return {
-    audioUrl: mediaUrl.toString(),
-    filename,
-    format,
-    delivery: payload.status,
-  };
-}
-
 async function handleApi(req, res) {
   const requestUrl = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
 
   if (!requestUrl.pathname.startsWith('/api/')) return false;
 
   try {
-    if (requestUrl.pathname === '/api/youtube/resolve' && req.method === 'POST') {
-      const body = await readJsonBody(req, 8192);
-      const normalized = normalizeYouTubeUrl(body.url);
-      const metadata = await fetchYouTubeMetadata(normalized.canonicalUrl, normalized.videoId);
-      sendJson(res, 200, { ok: true, data: metadata });
-      return true;
-    }
-
-    if (requestUrl.pathname === '/api/youtube/extract' && req.method === 'POST') {
-      const body = await readJsonBody(req, 8192);
-      const normalized = normalizeYouTubeUrl(body.url);
-      const format = ['best', 'mp3', 'ogg', 'wav', 'opus'].includes(String(body.format || 'mp3'))
-        ? String(body.format || 'mp3')
-        : 'mp3';
-      const bitrate = ['320', '256', '128', '96', '64', '8'].includes(String(body.bitrate || '320'))
-        ? String(body.bitrate || '320')
-        : '320';
-
-      const [metadata, extracted] = await Promise.all([
-        fetchYouTubeMetadata(normalized.canonicalUrl, normalized.videoId),
-        requestYouTubeAudio(normalized.canonicalUrl, format, bitrate),
-      ]);
-      sendJson(res, 200, { ok: true, data: { ...metadata, ...extracted } });
-      return true;
-    }
-
     if (requestUrl.pathname === '/api/window/always-on-top' && req.method === 'POST') {
       const body = await readJsonBody(req);
       if (typeof body.enabled !== 'boolean') {
@@ -2212,68 +2007,112 @@ async function handleApi(req, res) {
     }
 
     if (requestUrl.pathname === '/api/youtube/search' && req.method === 'GET') {
-      const q = requestUrl.searchParams.get('q') || '';
-      const apiKey = process.env.YOUTUBE_API_KEY || '';
+      const query = String(requestUrl.searchParams.get('q') || '').trim().slice(0, 120);
+      const apiKey = String(process.env.YOUTUBE_API_KEY || '').trim();
       if (!apiKey) {
-        sendJson(res, 500, { ok: false, error: 'YOUTUBE_API_KEY environment variable is not configured on the server/Vercel.' });
+        sendJson(res, 503, { ok: false, error: 'YouTube search is not configured yet. Add YOUTUBE_API_KEY to the Vercel Production environment.' });
         return true;
       }
-      if (!q.trim()) {
-        sendJson(res, 200, { ok: true, items: [] });
+      if (query.length < 2) {
+        sendJson(res, 400, { ok: false, error: 'Enter at least two characters to search YouTube.' });
         return true;
       }
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 12000);
       try {
-        const ytRes = await fetch(`https://youtube.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=10&order=relevance&videoEmbeddable=true&q=${encodeURIComponent(q)}&key=${apiKey}`);
-        const ytData = await ytRes.json();
+        const endpoint = new URL('https://youtube.googleapis.com/youtube/v3/search');
+        endpoint.search = new URLSearchParams({
+          part: 'snippet',
+          type: 'video',
+          maxResults: '10',
+          order: 'relevance',
+          videoEmbeddable: 'true',
+          safeSearch: 'moderate',
+          regionCode: 'SS',
+          q: query,
+          key: apiKey
+        }).toString();
+
+        const ytRes = await fetch(endpoint, { signal: controller.signal, headers: { Accept: 'application/json' } });
+        const ytData = await ytRes.json().catch(() => ({}));
         if (!ytRes.ok) {
-          sendJson(res, ytRes.status, { ok: false, error: ytData?.error?.message || 'YouTube API search failed.' });
+          const reason = ytData?.error?.errors?.[0]?.reason || '';
+          const message = reason === 'quotaExceeded'
+            ? 'YouTube Data API quota has been reached. Review the Google Cloud quota and try again later.'
+            : (ytData?.error?.message || 'YouTube API search failed.');
+          sendJson(res, ytRes.status, { ok: false, error: message });
           return true;
         }
-        const items = (ytData.items || []).map((item) => ({
-          id: item.id?.videoId || item.id,
-          title: item.snippet?.title || '',
-          channel: item.snippet?.channelTitle || '',
-          thumbnail: item.snippet?.thumbnails?.medium?.url || item.snippet?.thumbnails?.default?.url || '',
-          publishedAt: item.snippet?.publishedAt || '',
-        })).filter((x) => x.id);
+
+        const items = (Array.isArray(ytData.items) ? ytData.items : []).map((item) => ({
+          id: String(item.id?.videoId || ''),
+          title: String(item.snippet?.title || ''),
+          channel: String(item.snippet?.channelTitle || ''),
+          thumbnail: String(item.snippet?.thumbnails?.medium?.url || item.snippet?.thumbnails?.default?.url || ''),
+          publishedAt: String(item.snippet?.publishedAt || '')
+        })).filter((item) => /^[A-Za-z0-9_-]{11}$/.test(item.id));
+
         sendJson(res, 200, { ok: true, items });
-      } catch (err) {
-        sendJson(res, 500, { ok: false, error: err?.message || 'YouTube search request failed.' });
+      } catch (error) {
+        sendJson(res, 502, { ok: false, error: error?.name === 'AbortError' ? 'YouTube search timed out.' : (error?.message || 'YouTube search request failed.') });
+      } finally {
+        clearTimeout(timeout);
       }
       return true;
     }
 
     if (requestUrl.pathname === '/api/youtube/resolve' && req.method === 'GET') {
-      const videoId = requestUrl.searchParams.get('id') || '';
-      const apiKey = process.env.YOUTUBE_API_KEY || '';
+      const videoId = String(requestUrl.searchParams.get('id') || '').trim();
+      const apiKey = String(process.env.YOUTUBE_API_KEY || '').trim();
       if (!apiKey) {
-        sendJson(res, 500, { ok: false, error: 'YOUTUBE_API_KEY environment variable is not configured.' });
+        sendJson(res, 503, { ok: false, error: 'YouTube lookup is not configured yet. Add YOUTUBE_API_KEY to the Vercel Production environment.' });
         return true;
       }
-      if (!videoId.trim()) {
-        sendJson(res, 400, { ok: false, error: 'Missing video ID.' });
+      if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+        sendJson(res, 400, { ok: false, error: 'A valid YouTube video link is required.' });
         return true;
       }
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 12000);
       try {
-        const ytRes = await fetch(`https://youtube.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&id=${encodeURIComponent(videoId)}&key=${apiKey}`);
-        const ytData = await ytRes.json();
-        if (!ytRes.ok || !ytData.items || ytData.items.length === 0) {
-          sendJson(res, 404, { ok: false, error: 'Video not found or API error.' });
+        const endpoint = new URL('https://youtube.googleapis.com/youtube/v3/videos');
+        endpoint.search = new URLSearchParams({
+          part: 'snippet,contentDetails,status',
+          id: videoId,
+          key: apiKey
+        }).toString();
+
+        const ytRes = await fetch(endpoint, { signal: controller.signal, headers: { Accept: 'application/json' } });
+        const ytData = await ytRes.json().catch(() => ({}));
+        if (!ytRes.ok) {
+          sendJson(res, ytRes.status, { ok: false, error: ytData?.error?.message || 'YouTube video lookup failed.' });
           return true;
         }
-        const item = ytData.items[0];
-        sendJson(res, 200, {
-          ok: true,
-          item: {
-            id: item.id,
-            title: item.snippet?.title || '',
-            channel: item.snippet?.channelTitle || '',
-            thumbnail: item.snippet?.thumbnails?.medium?.url || '',
-            duration: item.contentDetails?.duration || '',
-          }
-        });
-      } catch (err) {
-        sendJson(res, 500, { ok: false, error: err?.message || 'YouTube video resolve failed.' });
+
+        const item = Array.isArray(ytData.items) ? ytData.items[0] : null;
+        if (!item) {
+          sendJson(res, 404, { ok: false, error: 'YouTube video was not found or is private.' });
+          return true;
+        }
+        if (item.status?.embeddable === false) {
+          sendJson(res, 403, { ok: false, error: 'This YouTube video does not allow embedded playback.' });
+          return true;
+        }
+
+        sendJson(res, 200, { ok: true, item: {
+          id: String(item.id),
+          title: String(item.snippet?.title || ''),
+          channel: String(item.snippet?.channelTitle || ''),
+          thumbnail: String(item.snippet?.thumbnails?.medium?.url || item.snippet?.thumbnails?.default?.url || ''),
+          publishedAt: String(item.snippet?.publishedAt || ''),
+          duration: String(item.contentDetails?.duration || '')
+        }});
+      } catch (error) {
+        sendJson(res, 502, { ok: false, error: error?.name === 'AbortError' ? 'YouTube video lookup timed out.' : (error?.message || 'YouTube video lookup failed.') });
+      } finally {
+        clearTimeout(timeout);
       }
       return true;
     }
