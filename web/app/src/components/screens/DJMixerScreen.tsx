@@ -344,20 +344,26 @@ export const DJMixerScreen: React.FC<Props> = ({
     setYtResults([]);
     try {
       const directVideoId = extractYouTubeVideoId(query);
-      const endpoint = directVideoId
-        ? '/api/youtube/resolve?id=' + encodeURIComponent(directVideoId)
-        : '/api/youtube/search?q=' + encodeURIComponent(query.slice(0, 120));
-      const response = await fetch(endpoint, { headers: { Accept: 'application/json' } });
-      const payload = await response.json().catch(() => null) as {
-        ok?: boolean;
-        error?: string;
-        items?: YouTubeSearchItem[];
-        item?: YouTubeSearchItem;
-      } | null;
-      if (!response.ok || !payload?.ok) {
-        throw new Error(payload?.error || ('YouTube request failed (HTTP ' + response.status + ').'));
+      let items: YouTubeSearchItem[] = [];
+      if (directVideoId) {
+        const response = await fetch('/api/youtube/resolve?id=' + encodeURIComponent(directVideoId), { headers: { Accept: 'application/json' } });
+        const payload = await response.json().catch(() => null) as {
+          ok?: boolean; error?: string; item?: YouTubeSearchItem;
+        } | null;
+        if (!response.ok || !payload?.ok || !payload.item) {
+          throw new Error(payload?.error || ('YouTube link lookup failed (HTTP ' + response.status + ').'));
+        }
+        items = [payload.item];
+      } else {
+        const response = await fetch('/api/youtube/search?q=' + encodeURIComponent(query.slice(0, 120)), { headers: { Accept: 'application/json' } });
+        const payload = await response.json().catch(() => null) as {
+          ok?: boolean; error?: string; items?: YouTubeSearchItem[];
+        } | null;
+        if (!response.ok || !payload?.ok) {
+          throw new Error(payload?.error || ('YouTube search failed (HTTP ' + response.status + ').'));
+        }
+        items = payload.items || [];
       }
-      const items = directVideoId ? (payload.item ? [payload.item] : []) : (payload.items || []);
       setYtResults(items);
       if (items.length === 0) {
         setYtSearchError(isRtlAr ? 'لم يتم العثور على فيديوهات قابلة للتشغيل.' : 'No embeddable YouTube videos were found.');
