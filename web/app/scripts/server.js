@@ -2064,50 +2064,36 @@ async function handleApi(req, res) {
 
     if (requestUrl.pathname === '/api/youtube/resolve' && req.method === 'GET') {
       const videoId = String(requestUrl.searchParams.get('id') || '').trim();
-      const apiKey = String(process.env.YOUTUBE_API_KEY || '').trim();
-      if (!apiKey) {
-        sendJson(res, 503, { ok: false, error: 'YouTube lookup is not configured yet. Add YOUTUBE_API_KEY to the Vercel Production environment.' });
-        return true;
-      }
       if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
         sendJson(res, 400, { ok: false, error: 'A valid YouTube video link is required.' });
         return true;
       }
 
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 12000);
+      const timeout = setTimeout(() => controller.abort(), 10000);
       try {
-        const endpoint = new URL('https://youtube.googleapis.com/youtube/v3/videos');
-        endpoint.search = new URLSearchParams({
-          part: 'snippet,contentDetails,status',
-          id: videoId,
-          key: apiKey
-        }).toString();
-
+        const canonicalUrl = 'https://www.youtube.com/watch?v=' + videoId;
+        const endpoint = new URL('https://www.youtube.com/oembed');
+        endpoint.search = new URLSearchParams({ url: canonicalUrl, format: 'json' }).toString();
         const ytRes = await fetch(endpoint, { signal: controller.signal, headers: { Accept: 'application/json' } });
-        const ytData = await ytRes.json().catch(() => ({}));
+        const details = await ytRes.json().catch(() => ({}));
         if (!ytRes.ok) {
-          sendJson(res, ytRes.status, { ok: false, error: ytData?.error?.message || 'YouTube video lookup failed.' });
-          return true;
-        }
-
-        const item = Array.isArray(ytData.items) ? ytData.items[0] : null;
-        if (!item) {
-          sendJson(res, 404, { ok: false, error: 'YouTube video was not found or is private.' });
-          return true;
-        }
-        if (item.status?.embeddable === false) {
-          sendJson(res, 403, { ok: false, error: 'This YouTube video does not allow embedded playback.' });
+          sendJson(res, ytRes.status === 404 ? 404 : 502, {
+            ok: false,
+            error: ytRes.status === 404
+              ? 'YouTube video was not found, is private, or is unavailable.'
+              : (details?.error || 'YouTube video details could not be loaded.')
+          });
           return true;
         }
 
         sendJson(res, 200, { ok: true, item: {
-          id: String(item.id),
-          title: String(item.snippet?.title || ''),
-          channel: String(item.snippet?.channelTitle || ''),
-          thumbnail: String(item.snippet?.thumbnails?.medium?.url || item.snippet?.thumbnails?.default?.url || ''),
-          publishedAt: String(item.snippet?.publishedAt || ''),
-          duration: String(item.contentDetails?.duration || '')
+          id: videoId,
+          title: String(details.title || 'YouTube video'),
+          channel: String(details.author_name || 'YouTube'),
+          thumbnail: String(details.thumbnail_url || ''),
+          publishedAt: '',
+          duration: ''
         }});
       } catch (error) {
         sendJson(res, 502, { ok: false, error: error?.name === 'AbortError' ? 'YouTube video lookup timed out.' : (error?.message || 'YouTube video lookup failed.') });
