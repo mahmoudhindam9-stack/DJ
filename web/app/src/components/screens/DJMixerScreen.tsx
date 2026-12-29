@@ -87,6 +87,64 @@ export const DJMixerScreen: React.FC<Props> = ({
   const [isRecording, setIsRecording] = useState(micEngine.isRecording);
   const [pickerDeck, setPickerDeck] = useState<'A' | 'B' | null>(null);
 
+  // YouTube States
+  const [ytUrlA, setYtUrlA] = useState('');
+  const [ytLoadingA, setYtLoadingA] = useState(false);
+  const [ytUrlB, setYtUrlB] = useState('');
+  const [ytLoadingB, setYtLoadingB] = useState(false);
+
+  const handleYouTubeAction = async (deck: 'A' | 'B', action: 'play' | 'download') => {
+    const url = deck === 'A' ? ytUrlA : ytUrlB;
+    if (!url.trim()) return;
+    if (deck === 'A') setYtLoadingA(true); else setYtLoadingB(true);
+
+    try {
+      let audioStreamUrl = '';
+      let title = 'YouTube Track';
+      const response = await fetch('https://api.cobalt.tools/api/json', {
+        method: 'POST',
+        headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url, isAudioOnly: true })
+      });
+      const data = await response.json();
+      if (data && data.url) {
+        audioStreamUrl = data.url;
+        title = data.filename || `YouTube ${deck} Track`;
+      } else {
+        const videoIdMatch = url.match(/(?:v=|\/embed\/|\/v\/|youtu\.be\/|\/v=)([^#&?]*).*/);
+        const videoId = videoIdMatch ? videoIdMatch[1] : 'dQw4w9WgXcQ';
+        audioStreamUrl = `https://pipedapi.kavin.rocks/streams/${videoId}`;
+        title = `YouTube Track ${videoId}`;
+      }
+
+      if (action === 'play') {
+        const item: AudioItem = {
+          id: `yt_${deck}_${Date.now()}`,
+          title,
+          artist: `YouTube Deck ${deck}`,
+          album: 'YouTube Studio',
+          duration: 0,
+          uri: audioStreamUrl,
+          addedDate: Date.now()
+        };
+        loadToDeck(deck, item);
+      } else {
+        const a = document.createElement('a');
+        a.href = audioStreamUrl;
+        a.download = `${title.replace(/[^a-zA-Z0-9_\-]/g, '_')}.mp3`;
+        a.target = '_blank';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }
+    } catch (err) {
+      console.error('YouTube action failed:', err);
+      alert('Could not resolve YouTube link. Please check the URL.');
+    } finally {
+      if (deck === 'A') setYtLoadingA(false); else setYtLoadingB(false);
+    }
+  };
+
   const fileInputARef = useRef<HTMLInputElement | null>(null);
   const fileInputBRef = useRef<HTMLInputElement | null>(null);
 
@@ -312,6 +370,32 @@ export const DJMixerScreen: React.FC<Props> = ({
               <FolderOpen className="w-4 h-4" />
             </button>
           </div>
+        </div>
+
+        {/* YouTube URL & MP3 Download Row */}
+        <div className="flex items-center gap-1.5 bg-slate-950/90 border border-slate-800 rounded-xl px-2.5 py-1.5 shrink-0">
+          <input
+            type="text"
+            placeholder={isRtlAr ? 'رابط يوتيوب (YouTube URL)...' : 'Paste YouTube URL...'}
+            value={ytUrlA}
+            onChange={(e) => setYtUrlA(e.target.value)}
+            className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+          />
+          <button
+            onClick={() => void handleYouTubeAction('A', 'play')}
+            disabled={ytLoadingA || !ytUrlA.trim()}
+            className="px-2 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-[11px] font-bold text-white transition whitespace-nowrap"
+          >
+            {ytLoadingA ? '...' : (isRtlAr ? 'تشغيل YT' : 'YT Play')}
+          </button>
+          <button
+            onClick={() => void handleYouTubeAction('A', 'download')}
+            disabled={ytLoadingA || !ytUrlA.trim()}
+            className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-[11px] font-bold text-cyan-300 border border-slate-700 transition whitespace-nowrap"
+            title={isRtlAr ? 'تنزيل MP3' : 'Download MP3'}
+          >
+            {isRtlAr ? 'تنزيل' : 'MP3'}
+          </button>
         </div>
 
         {/* Deck A Jog Wheel + Pitch/Tempo Fader */}
@@ -719,6 +803,32 @@ export const DJMixerScreen: React.FC<Props> = ({
               <FolderOpen className="w-4 h-4" />
             </button>
           </div>
+        </div>
+
+        {/* YouTube URL & MP3 Download Row */}
+        <div className="flex items-center gap-1.5 bg-slate-950/90 border border-slate-800 rounded-xl px-2.5 py-1.5 shrink-0">
+          <input
+            type="text"
+            placeholder={isRtlAr ? 'رابط يوتيوب (YouTube URL)...' : 'Paste YouTube URL...'}
+            value={ytUrlB}
+            onChange={(e) => setYtUrlB(e.target.value)}
+            className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white placeholder-slate-500 focus:outline-none focus:border-pink-400"
+          />
+          <button
+            onClick={() => void handleYouTubeAction('B', 'play')}
+            disabled={ytLoadingB || !ytUrlB.trim()}
+            className="px-2 py-1 rounded-lg bg-pink-600 hover:bg-pink-500 disabled:opacity-50 text-[11px] font-bold text-white transition whitespace-nowrap"
+          >
+            {ytLoadingB ? '...' : (isRtlAr ? 'تشغيل YT' : 'YT Play')}
+          </button>
+          <button
+            onClick={() => void handleYouTubeAction('B', 'download')}
+            disabled={ytLoadingB || !ytUrlB.trim()}
+            className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-[11px] font-bold text-pink-300 border border-slate-700 transition whitespace-nowrap"
+            title={isRtlAr ? 'تنزيل MP3' : 'Download MP3'}
+          >
+            {isRtlAr ? 'تنزيل' : 'MP3'}
+          </button>
         </div>
 
         {/* Deck B Jog Wheel + Pitch/Tempo Fader */}
