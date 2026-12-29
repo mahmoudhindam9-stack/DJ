@@ -18,7 +18,7 @@ import {
   Square,
   FolderOpen
 } from 'lucide-react';
-import { cloudSyncService } from '../../services/CloudSyncService';
+import { cloudSyncService } from '../../services/CloudSyncService';\nimport { YouTubeDJControls } from './YouTubeDJControls';
 
 interface Props {
   library?: AudioItem[];
@@ -34,15 +34,6 @@ interface Props {
 
 const toArabicDigits = (value: number | string): string =>
   String(value).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[Number(d)]);
-
-interface YouTubeMetadata {
-  videoId: string;
-  url: string;
-  title: string;
-  authorName: string;
-  thumbnailUrl: string;
-  provider: string;
-}
 
 export const DJMixerScreen: React.FC<Props> = ({
   library,
@@ -95,113 +86,6 @@ export const DJMixerScreen: React.FC<Props> = ({
   const [micActive, setMicActive] = useState(micEngine.isMicEnabled);
   const [isRecording, setIsRecording] = useState(micEngine.isRecording);
   const [pickerDeck, setPickerDeck] = useState<'A' | 'B' | null>(null);
-
-  // YouTube link, metadata, and independent audio extraction for each deck.
-  const [ytUrlA, setYtUrlA] = useState('');
-  const [ytLoadingA, setYtLoadingA] = useState(false);
-  const [ytFormatA, setYtFormatA] = useState<'mp3' | 'ogg' | 'wav' | 'opus'>('mp3');
-  const [ytMetaA, setYtMetaA] = useState<YouTubeMetadata | null>(null);
-  const [ytErrorA, setYtErrorA] = useState('');
-  const [ytUrlB, setYtUrlB] = useState('');
-  const [ytLoadingB, setYtLoadingB] = useState(false);
-  const [ytFormatB, setYtFormatB] = useState<'mp3' | 'ogg' | 'wav' | 'opus'>('mp3');
-  const [ytMetaB, setYtMetaB] = useState<YouTubeMetadata | null>(null);
-  const [ytErrorB, setYtErrorB] = useState('');
-
-  const handleYouTubeAction = async (deck: 'A' | 'B', action: 'play' | 'download') => {
-    const url = deck === 'A' ? ytUrlA : ytUrlB;
-    const format = deck === 'A' ? ytFormatA : ytFormatB;
-    if (!url.trim()) return;
-
-    const setLoading = deck === 'A' ? setYtLoadingA : setYtLoadingB;
-    const setMetadata = deck === 'A' ? setYtMetaA : setYtMetaB;
-    const setError = deck === 'A' ? setYtErrorA : setYtErrorB;
-    setLoading(true);
-    setError('');
-
-    const postJson = async (endpoint: string, body: Record<string, string>) => {
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const payload = await response.json().catch(() => null) as {
-        ok?: boolean;
-        error?: string;
-        data?: Record<string, unknown>;
-      } | null;
-      if (!response.ok || !payload?.ok || !payload.data) {
-        throw new Error(payload?.error || ('Request failed (HTTP ' + response.status + ').'));
-      }
-      return payload.data;
-    };
-
-    try {
-      // Resolve the canonical YouTube video ID and read its official title, channel and thumbnail.
-      const metadata = await postJson('/api/youtube/resolve', { url });
-      const videoInfo: YouTubeMetadata = {
-        videoId: String(metadata.videoId || ''),
-        url: String(metadata.url || url),
-        title: String(metadata.title || 'YouTube video'),
-        authorName: String(metadata.authorName || 'YouTube'),
-        thumbnailUrl: String(metadata.thumbnailUrl || ''),
-        provider: 'YouTube',
-      };
-      setMetadata(videoInfo);
-
-      // Audio extraction is requested separately so the browser receives an audio-only stream/file.
-      const extracted = await postJson('/api/youtube/extract', {
-        url: videoInfo.url,
-        format: action === 'play' ? 'best' : format,
-        bitrate: '320',
-      });
-      const audioUrl = String(extracted.audioUrl || '');
-      if (!/^https:\/\//i.test(audioUrl)) {
-        throw new Error('The audio service did not return a secure audio stream.');
-      }
-
-      const filename = String(extracted.filename || (videoInfo.title + '.' + format));
-      if (action === 'play') {
-        const item: AudioItem = {
-          id: 'yt_' + deck + '_' + videoInfo.videoId + '_' + Date.now(),
-          title: videoInfo.title,
-          artist: videoInfo.authorName,
-          album: 'YouTube',
-          duration: 0,
-          uri: audioUrl,
-          addedDate: Date.now(),
-          coverUri: videoInfo.thumbnailUrl || undefined,
-        };
-        const engine = deck === 'A' ? deckAEngine : deckBEngine;
-        loadToDeck(deck, item);
-        try {
-          await engine.play();
-        } catch {
-          // The browser may require a second explicit Play click after an async extraction request.
-        }
-        if (!engine.isPlaying) {
-          setError(isRtlAr
-            ? 'تم تحميل الصوت إلى الديك. اضغط تشغيل إذا منع المتصفح التشغيل التلقائي.'
-            : 'Audio loaded into the deck. Press PLAY if the browser blocked automatic playback.');
-        }
-      } else {
-        const anchor = document.createElement('a');
-        anchor.href = audioUrl;
-        anchor.download = filename;
-        anchor.rel = 'noopener noreferrer';
-        anchor.style.display = 'none';
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Could not process this YouTube link.';
-      console.error('YouTube ' + action + ' failed for Deck ' + deck + ':', error);
-      setError(message);
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const fileInputARef = useRef<HTMLInputElement | null>(null);
   const fileInputBRef = useRef<HTMLInputElement | null>(null);
@@ -393,6 +277,13 @@ export const DJMixerScreen: React.FC<Props> = ({
         onChange={(e) => void handleLocalFilePick('B', e)}
       />
 
+      <YouTubeDJControls
+        isArabic={isRtlAr}
+        crossfader={crossfader}
+        volumeA={volA}
+        volumeB={volB}
+      />
+
       {/* ==================== DECK A (LEFT 4 COLS) ==================== */}
       <div
         data-testid="dj-deck-a-panel"
@@ -428,59 +319,6 @@ export const DJMixerScreen: React.FC<Props> = ({
               <FolderOpen className="w-4 h-4" />
             </button>
           </div>
-        </div>
-
-        {/* YouTube Audio Loader - Deck A */}
-        <div className="bg-slate-950/90 border border-cyan-500/30 rounded-xl px-2.5 py-2 shrink-0 flex flex-col gap-1.5">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <input
-              type="url"
-              inputMode="url"
-              placeholder={isRtlAr ? 'الصق رابط فيديو YouTube هنا...' : 'Paste a YouTube video link...'}
-              value={ytUrlA}
-              onChange={(e) => { setYtUrlA(e.target.value); setYtErrorA(''); }}
-              onKeyDown={(e) => { if (e.key === 'Enter') void handleYouTubeAction('A', 'play'); }}
-              className="flex-1 min-w-[115px] bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
-              aria-label={isRtlAr ? 'رابط فيديو يوتيوب للديك A' : 'YouTube link for Deck A'}
-            />
-            <select
-              value={ytFormatA}
-              onChange={(e) => setYtFormatA(e.target.value as 'mp3' | 'ogg' | 'wav' | 'opus')}
-              className="bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1.5 text-[10px] text-cyan-200"
-              aria-label={isRtlAr ? 'صيغة تنزيل الصوت للديك A' : 'Deck A audio download format'}
-            >
-              <option value="mp3">MP3</option>
-              <option value="wav">WAV</option>
-              <option value="ogg">OGG</option>
-              <option value="opus">OPUS</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => void handleYouTubeAction('A', 'play')}
-              disabled={ytLoadingA || !ytUrlA.trim()}
-              className="px-2 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-[10px] font-bold text-white transition whitespace-nowrap"
-            >
-              {ytLoadingA ? '...' : (isRtlAr ? 'تشغيل' : 'Play audio')}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleYouTubeAction('A', 'download')}
-              disabled={ytLoadingA || !ytUrlA.trim()}
-              className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-[10px] font-bold text-cyan-300 border border-slate-700 transition whitespace-nowrap"
-            >
-              {isRtlAr ? ('تنزيل ' + ytFormatA.toUpperCase()) : ('Download ' + ytFormatA.toUpperCase())}
-            </button>
-          </div>
-          {ytMetaA && (
-            <div className="flex items-center gap-2 min-w-0">
-              {ytMetaA.thumbnailUrl && <img src={ytMetaA.thumbnailUrl} alt="" className="w-10 h-7 rounded object-cover shrink-0" referrerPolicy="no-referrer" />}
-              <div className="min-w-0">
-                <div className="text-[10px] text-white font-bold truncate">{ytMetaA.title}</div>
-                <div className="text-[9px] text-cyan-300 truncate">{ytMetaA.authorName}</div>
-              </div>
-            </div>
-          )}
-          {ytErrorA && <div role="status" className="text-[10px] text-amber-300 leading-snug">{ytErrorA}</div>}
         </div>
 
         {/* Deck A Jog Wheel + Pitch/Tempo Fader */}
@@ -888,59 +726,6 @@ export const DJMixerScreen: React.FC<Props> = ({
               <FolderOpen className="w-4 h-4" />
             </button>
           </div>
-        </div>
-
-        {/* YouTube Audio Loader - Deck B */}
-        <div className="bg-slate-950/90 border border-pink-500/30 rounded-xl px-2.5 py-2 shrink-0 flex flex-col gap-1.5">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <input
-              type="url"
-              inputMode="url"
-              placeholder={isRtlAr ? 'الصق رابط فيديو YouTube هنا...' : 'Paste a YouTube video link...'}
-              value={ytUrlB}
-              onChange={(e) => { setYtUrlB(e.target.value); setYtErrorB(''); }}
-              onKeyDown={(e) => { if (e.key === 'Enter') void handleYouTubeAction('B', 'play'); }}
-              className="flex-1 min-w-[115px] bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-white placeholder-slate-500 focus:outline-none focus:border-pink-400"
-              aria-label={isRtlAr ? 'رابط فيديو يوتيوب للديك B' : 'YouTube link for Deck B'}
-            />
-            <select
-              value={ytFormatB}
-              onChange={(e) => setYtFormatB(e.target.value as 'mp3' | 'ogg' | 'wav' | 'opus')}
-              className="bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1.5 text-[10px] text-pink-200"
-              aria-label={isRtlAr ? 'صيغة تنزيل الصوت للديك B' : 'Deck B audio download format'}
-            >
-              <option value="mp3">MP3</option>
-              <option value="wav">WAV</option>
-              <option value="ogg">OGG</option>
-              <option value="opus">OPUS</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => void handleYouTubeAction('B', 'play')}
-              disabled={ytLoadingB || !ytUrlB.trim()}
-              className="px-2 py-1.5 rounded-lg bg-pink-600 hover:bg-pink-500 disabled:opacity-50 text-[10px] font-bold text-white transition whitespace-nowrap"
-            >
-              {ytLoadingB ? '...' : (isRtlAr ? 'تشغيل' : 'Play audio')}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleYouTubeAction('B', 'download')}
-              disabled={ytLoadingB || !ytUrlB.trim()}
-              className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-[10px] font-bold text-pink-200 border border-slate-700 transition whitespace-nowrap"
-            >
-              {isRtlAr ? ('تنزيل ' + ytFormatB.toUpperCase()) : ('Download ' + ytFormatB.toUpperCase())}
-            </button>
-          </div>
-          {ytMetaB && (
-            <div className="flex items-center gap-2 min-w-0">
-              {ytMetaB.thumbnailUrl && <img src={ytMetaB.thumbnailUrl} alt="" className="w-10 h-7 rounded object-cover shrink-0" referrerPolicy="no-referrer" />}
-              <div className="min-w-0">
-                <div className="text-[10px] text-white font-bold truncate">{ytMetaB.title}</div>
-                <div className="text-[9px] text-pink-300 truncate">{ytMetaB.authorName}</div>
-              </div>
-            </div>
-          )}
-          {ytErrorB && <div role="status" className="text-[10px] text-amber-300 leading-snug">{ytErrorB}</div>}
         </div>
 
         {/* Deck B Jog Wheel + Pitch/Tempo Fader */}
