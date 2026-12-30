@@ -370,9 +370,10 @@ export const DJMixerScreen: React.FC<Props> = ({
     if (!query) return;
     setYtSearchLoading(true);
     setYtSearchError('');
+    setYtSearchFallbackUrl('');
     setYtResults([]);
+    const directVideoId = extractYouTubeVideoId(query);
     try {
-      const directVideoId = extractYouTubeVideoId(query);
       let items: YouTubeSearchItem[] = [];
       if (directVideoId) {
         const response = await fetch('/api/youtube/resolve?id=' + encodeURIComponent(directVideoId), { headers: { Accept: 'application/json' } });
@@ -398,7 +399,16 @@ export const DJMixerScreen: React.FC<Props> = ({
         setYtSearchError(isRtlAr ? 'لم يتم العثور على فيديوهات قابلة للتشغيل.' : 'No embeddable YouTube videos were found.');
       }
     } catch (error) {
-      setYtSearchError(error instanceof Error ? error.message : 'YouTube search failed.');
+      const rawMessage = error instanceof Error ? error.message : 'YouTube search failed.';
+      const missingApiKey = !directVideoId && /YOUTUBE_API_KEY|not configured/i.test(rawMessage);
+      setYtSearchError(missingApiKey
+        ? (isRtlAr
+          ? 'البحث باسم الأغنية يحتاج تفعيل مفتاح YouTube في Vercel. يمكنك فتح نتائج YouTube ولصق رابط الفيديو هنا مؤقتًا.'
+          : 'Song-name search needs the YouTube API key in Vercel. Open YouTube results and paste a video link here for now.')
+        : rawMessage);
+      if (missingApiKey) {
+        setYtSearchFallbackUrl('https://www.youtube.com/results?search_query=' + encodeURIComponent(query));
+      }
     } finally {
       setYtSearchLoading(false);
     }
@@ -417,7 +427,9 @@ export const DJMixerScreen: React.FC<Props> = ({
     ytAutoDjActiveRef.current = true;
     setYtAutoDjActive(true);
     ytAutoIndexRef.current = Math.min(2, queue.length);
-    // A starts playing immediately; B becomes a ready-to-play standby only after YT reports CUED (state 5).
+    ytPendingHandoffDeckRef.current = null;
+    ytQueuedDecksRef.current = { A: false, B: Boolean(queue[1]) };
+    // Deck A starts after the explicit Start action; Deck B must report CUED before handoff.
     ytReadyARef.current = false;
     ytReadyBRef.current = false;
     assignYouTubeToDeck('A', queue[0]);
@@ -436,6 +448,8 @@ export const DJMixerScreen: React.FC<Props> = ({
     setYtAutoDjActive(false);
     ytReadyARef.current = false;
     ytReadyBRef.current = false;
+    ytPendingHandoffDeckRef.current = null;
+    ytQueuedDecksRef.current = { A: false, B: false };
     ytPlayerARef.current?.pauseVideo();
     ytPlayerBRef.current?.pauseVideo();
     setYtPlayingA(false);
@@ -454,6 +468,43 @@ export const DJMixerScreen: React.FC<Props> = ({
     ytPlayerBRef.current.playVideo();
   };
 
+  const startAutoDJHandoff = (nextDeck: 'A' | 'B') => {
+    const nextReady = nextDeck === 'A' ? ytReadyARef.current : ytReadyBRef.current;
+    const nextPlayer = nextDeck === 'A' ? ytPlayerARef.current : ytPlayerBRef.current;
+    if (!nextReady || !nextPlayer) {
+      ytPendingHandoffDeckRef.current = nextDeck;
+      return;
+    }
+
+    ytPendingHandoffDeckRef.current = null;
+    ytQueuedDecksRef.current[nextDeck] = false;
+    if (nextDeck === 'A') {
+      ytReadyARef.current = false;
+      setYtPlayingA(true);
+      setPlayingA(true);
+    } else {
+      ytReadyBRef.current = false;
+      setYtPlayingB(true);
+      setPlayingB(true);
+    }
+    nextPlayer.playVideo();
+
+    const endedDeck: 'A' | 'B' = nextDeck === 'A' ? 'B' : 'A';
+    const nextItem = ytQueueRef.current[ytAutoIndexRef.current];
+    if (nextItem) {
+      ytQueuedDecksRef.current[endedDeck] = true;
+      assignYouTubeToDeck(endedDeck, nextItem);
+      // Only a real IFrame API CUED event can mark this deck ready for the next handoff.
+      if (endedDeck === 'A') ytReadyARef.current = false;
+      else ytReadyBRef.current = false;
+      ytAutoIndexRef.current += 1;
+    } else {
+      ytQueuedDecksRef.current[endedDeck] = false;
+      if (endedDeck === 'A') ytReadyARef.current = false;
+      else ytReadyBRef.current = false;
+    }
+  };
+
   const handleYouTubePlayerState = (deck: 'A' | 'B', state: number) => {
     const isPlaying = state === 1;
     if (deck === 'A') {
@@ -467,40 +518,32 @@ export const DJMixerScreen: React.FC<Props> = ({
     if (state === 5 && ytAutoDjActiveRef.current) {
       if (deck === 'A') ytReadyARef.current = true;
       else ytReadyBRef.current = true;
+      if (ytPendingHandoffDeckRef.current === deck) {
+        startAutoDJHandoff(deck);
+      }
       return;
     }
+
     if (state !== 0 || !ytAutoDjActiveRef.current) return;
-    const nextDeck = deck === 'A' ? 'B' : 'A';
+    const nextDeck: 'A' | 'B' = deck === 'A' ? 'B' : 'A';
     const nextReady = nextDeck === 'A' ? ytReadyARef.current : ytReadyBRef.current;
-    const nextPlayer = nextDeck === 'A' ? ytPlayerARef.current : ytPlayerBRef.current;
-    if (!nextReady || !nextPlayer) {
-      ytAutoDjActiveRef.current = false;
-      setYtAutoDjActive(false);
+    const nextQueued = ytQueuedDecksRef.current[nextDeck];
+
+    if (nextReady) {
+      startAutoDJHandoff(nextDeck);
       return;
     }
 
-    nextPlayer.playVideo();
-    if (nextDeck === 'A') {
-      ytReadyARef.current = false;
-      setYtPlayingA(true);
-      setPlayingA(true);
-    } else {
-      ytReadyBRef.current = false;
-      setYtPlayingB(true);
-      setPlayingB(true);
+    if (nextQueued) {
+      ytPendingHandoffDeckRef.current = nextDeck;
+      setYtSearchError(isRtlAr ? 'جارٍ تجهيز المقطع التالي قبل التبديل...' : 'Preparing the next video before handoff...');
+      return;
     }
 
-    const nextItem = ytQueueRef.current[ytAutoIndexRef.current];
-    if (nextItem) {
-      assignYouTubeToDeck(deck, nextItem);
-      if (deck === 'A') ytReadyARef.current = true;
-      else ytReadyBRef.current = true;
-      ytAutoIndexRef.current += 1;
-    } else if (deck === 'A') {
-      ytReadyARef.current = false;
-    } else {
-      ytReadyBRef.current = false;
-    }
+    ytAutoDjActiveRef.current = false;
+    setYtAutoDjActive(false);
+    ytPendingHandoffDeckRef.current = null;
+    setYtSearchError(isRtlAr ? 'انتهت قائمة Auto DJ.' : 'Auto DJ queue completed.');
   };
 
   const fileInputARef = useRef<HTMLInputElement | null>(null);
@@ -770,7 +813,18 @@ export const DJMixerScreen: React.FC<Props> = ({
             )}
           </div>
         </div>
-        {ytSearchError && <p role="status" className="mt-2 text-xs text-amber-300">{ytSearchError}</p>}
+        {ytSearchError && (
+          <div role="status" className="mt-2 flex flex-wrap items-center gap-2 text-xs text-amber-300">
+            <span>{ytSearchError}</span>
+            {ytSearchFallbackUrl && (
+              <a href={ytSearchFallbackUrl} target="_blank" rel="noopener noreferrer"
+                className="rounded-lg border px-2.5 py-1.5 font-bold underline underline-offset-2"
+                style={{ borderColor: 'var(--dj-mixer-primary)', color: 'var(--dj-mixer-primary)' }}>
+                {isRtlAr ? 'افتح نتائج YouTube' : 'Open YouTube results'}
+              </a>
+            )}
+          </div>
+        )}
         {ytResults.length > 0 && (
           <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2 max-h-52 overflow-y-auto pr-1">
             {ytResults.map((item) => (
