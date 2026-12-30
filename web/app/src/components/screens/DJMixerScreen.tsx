@@ -127,7 +127,7 @@ function buildDailyDJSearchQuery(description: string): string {
   const languageAndRegion = isArabicMusic
     ? 'Arabic songs Sudanese Arabic'
     : 'English Afrobeats Afropop South Sudanese East African';
-  return \`${normalized.slice(0, 34)} ${mood} ${languageAndRegion}\`.replace(/\s+/g, ' ').trim().slice(0, 120);
+  return `${normalized.slice(0, 34)} ${mood} ${languageAndRegion}`.replace(/\s+/g, ' ').trim().slice(0, 120);
 }
 
 interface YouTubeMetadata {
@@ -585,7 +585,7 @@ export const DJMixerScreen: React.FC<Props> = ({
     if (dailyDJSchedule.length >= 24) return;
     const id = typeof crypto !== 'undefined' && 'randomUUID' in crypto
       ? crypto.randomUUID()
-      : \`block-\${Date.now()}-\${dailyDJSchedule.length}\`;
+      : `block-${Date.now()}-${dailyDJSchedule.length}`;
     setDailyDJSchedule((current) => [
       ...current,
       { id, startTime: '18:00', endTime: '20:00', description: '' }
@@ -602,7 +602,7 @@ export const DJMixerScreen: React.FC<Props> = ({
     dailyDJBusyRef.current = true;
     dailyDJAttemptedKeyRef.current = scheduleKey;
     const query = buildDailyDJSearchQuery(block.description);
-    setDailyDJStatus(isRtlAr ? \`جارٍ تجهيز الموسيقى: \${block.description}\` : \`Preparing music for: \${block.description}\`);
+    setDailyDJStatus(isRtlAr ? `جارٍ تجهيز الموسيقى: ${block.description}` : `Preparing music for: ${block.description}`);
 
     try {
       const response = await fetch('/api/youtube/search?q=' + encodeURIComponent(query) + '&limit=50', {
@@ -634,8 +634,8 @@ export const DJMixerScreen: React.FC<Props> = ({
       dailyDJCurrentKeyRef.current = scheduleKey;
       setDailyDJActiveBlockId(block.id);
       setDailyDJStatus(isRtlAr
-        ? \`يعمل الآن: \${block.description} — تم تجهيز \${items.length} مقطعًا\`
-        : \`Now playing: \${block.description} — \${items.length} tracks prepared\`);
+        ? `يعمل الآن: ${block.description} — تم تجهيز ${items.length} مقطعًا`
+        : `Now playing: ${block.description} — ${items.length} tracks prepared`);
       startAutoDJ();
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Could not prepare the scheduled music.';
@@ -695,8 +695,8 @@ export const DJMixerScreen: React.FC<Props> = ({
         return;
       }
 
-      const dateKey = \`\${now.getFullYear()}-\${now.getMonth() + 1}-\${now.getDate()}\`;
-      const scheduleKey = \`\${dateKey}:\${block.id}\`;
+      const dateKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+      const scheduleKey = `${dateKey}:${block.id}`;
       if (dailyDJCurrentKeyRef.current === scheduleKey || dailyDJAttemptedKeyRef.current === scheduleKey) return;
       void startScheduledDJBlock(block, scheduleKey);
     };
@@ -1155,7 +1155,7 @@ export const DJMixerScreen: React.FC<Props> = ({
                   className="rounded-md border border-rose-500/30 px-2.5 py-2 text-[10px] font-bold text-rose-300 disabled:opacity-40">
                   {isRtlAr ? 'حذف' : 'Remove'}
                 </button>
-                <span className="md:col-span-4 text-[9px] text-slate-500">{isRtlAr ? \`الفترة \${index + 1}\` : \`Block \${index + 1}\`}</span>
+                <span className="md:col-span-4 text-[9px] text-slate-500">{isRtlAr ? `الفترة ${index + 1}` : `Block ${index + 1}`}</span>
               </div>
             ))}
           </div>
