@@ -19,6 +19,8 @@ import {
   FolderOpen
 } from 'lucide-react';
 import { cloudSyncService } from '../../services/CloudSyncService';
+import { THEMES } from '../../utils/theme';
+import './DJMixerScreen.css';
 
 interface Props {
   library?: AudioItem[];
@@ -207,6 +209,7 @@ export const DJMixerScreen: React.FC<Props> = ({
   audioLibrary,
   isArabic,
   isAr,
+  themeColors,
   onPauseMainPlayer,
   onImportFiles,
   externalLoadRequest,
@@ -214,6 +217,22 @@ export const DJMixerScreen: React.FC<Props> = ({
 }) => {
   const tracks = library || audioLibrary || [];
   const isRtlAr = Boolean(isArabic ?? isAr);
+  const mixerTheme = themeColors ?? THEMES.DJ_BLUE;
+  const mixerThemeStyle = {
+    '--dj-mixer-background': mixerTheme.background,
+    '--dj-mixer-surface': mixerTheme.surface,
+    '--dj-mixer-surface-variant': mixerTheme.surfaceVariant,
+    '--dj-mixer-surface-hover': mixerTheme.surfaceHover,
+    '--dj-mixer-border': mixerTheme.border,
+    '--dj-mixer-text': mixerTheme.textPrimary,
+    '--dj-mixer-text-secondary': mixerTheme.textSecondary,
+    '--dj-mixer-text-muted': mixerTheme.textMuted,
+    '--dj-mixer-primary': mixerTheme.primary,
+    '--dj-mixer-primary-hover': mixerTheme.primaryHover,
+    '--dj-mixer-secondary': mixerTheme.secondary,
+    '--dj-mixer-accent-a': mixerTheme.accentA,
+    '--dj-mixer-accent-b': mixerTheme.accentB,
+  } as React.CSSProperties;
 
   // Deck A State
   const [songA, setSongA] = useState<AudioItem | null>(deckAEngine.currentTrack);
@@ -259,6 +278,7 @@ export const DJMixerScreen: React.FC<Props> = ({
   const [ytResults, setYtResults] = useState<YouTubeSearchItem[]>([]);
   const [ytSearchLoading, setYtSearchLoading] = useState(false);
   const [ytSearchError, setYtSearchError] = useState('');
+  const [ytSearchFallbackUrl, setYtSearchFallbackUrl] = useState('');
   const [ytAutomationMode, setYtAutomationMode] = useState<'manual' | 'auto-a' | 'auto-b' | 'fill-both' | 'auto-dj' | 'mix-both'>('manual');
   const [ytTargetDeck, setYtTargetDeck] = useState<'A' | 'B'>('A');
   const [ytFillNextDeck, setYtFillNextDeck] = useState<'A' | 'B'>('A');
@@ -283,6 +303,8 @@ export const DJMixerScreen: React.FC<Props> = ({
   const ytAutoIndexRef = useRef(0);
   const ytReadyARef = useRef(false);
   const ytReadyBRef = useRef(false);
+  const ytPendingHandoffDeckRef = useRef<'A' | 'B' | null>(null);
+  const ytQueuedDecksRef = useRef({ A: false, B: false });
   ytVideoIdARef.current = ytVideoIdA;
   ytVideoIdBRef.current = ytVideoIdB;
   ytQueueRef.current = ytQueue;
@@ -298,6 +320,7 @@ export const DJMixerScreen: React.FC<Props> = ({
       provider: 'YouTube'
     };
     if (deck === 'A') {
+      ytReadyARef.current = false;
       deckAEngine.pause();
       setSongA(null);
       setPlayingA(false);
@@ -305,6 +328,7 @@ export const DJMixerScreen: React.FC<Props> = ({
       setYtMetaA(metadata);
       setYtVideoIdA(item.id);
     } else {
+      ytReadyBRef.current = false;
       deckBEngine.pause();
       setSongB(null);
       setPlayingB(false);
@@ -315,9 +339,14 @@ export const DJMixerScreen: React.FC<Props> = ({
   };
 
   const addYouTubeQueueItem = (item: YouTubeSearchItem) => {
+    if (ytQueueRef.current.some((queued) => queued.id === item.id)) {
+      setYtSearchError(isRtlAr ? 'هذا الفيديو موجود بالفعل في قائمة Auto DJ.' : 'This video is already in the Auto DJ queue.');
+      return;
+    }
     const nextQueue = [...ytQueueRef.current, item];
     ytQueueRef.current = nextQueue;
     setYtQueue(nextQueue);
+    setYtSearchError('');
   };
 
   const selectYouTubeResult = (item: YouTubeSearchItem) => {
@@ -689,7 +718,9 @@ export const DJMixerScreen: React.FC<Props> = ({
   return (
     <div
       data-testid="dj-mixer-full-viewport"
-      className="flex-1 h-full w-full overflow-y-auto lg:overflow-y-auto lg:overflow-x-hidden bg-slate-950 text-white grid grid-cols-1 lg:grid-cols-12 gap-3 p-3 select-none"
+      data-theme-mode={mixerTheme.isDark ? 'dark' : 'light'}
+      className="dj-mixer-themed flex-1 h-full w-full overflow-y-auto lg:overflow-y-auto lg:overflow-x-hidden grid grid-cols-1 lg:grid-cols-12 gap-3 p-3 select-none"
+      style={mixerThemeStyle}
     >
       {/* Hidden local file inputs */}
       <input
