@@ -436,6 +436,10 @@ export const DJMixerScreen: React.FC<Props> = ({
     if (queue[1]) {
       assignYouTubeToDeck('B', queue[1]);
     } else {
+      ytQueuedDecksRef.current.B = false;
+      ytPlayerBRef.current?.stopVideo();
+      setYtPlayingB(false);
+      setPlayingB(false);
       setYtVideoIdB(null);
       setYtMetaB(null);
       ytReadyBRef.current = false;
@@ -516,10 +520,13 @@ export const DJMixerScreen: React.FC<Props> = ({
     }
 
     if (state === 5 && ytAutoDjActiveRef.current) {
-      if (deck === 'A') ytReadyARef.current = true;
-      else ytReadyBRef.current = true;
-      if (ytPendingHandoffDeckRef.current === deck) {
-        startAutoDJHandoff(deck);
+      // Ignore CUED events from an old/manual video; only queued Auto DJ tracks can become standby.
+      if (ytQueuedDecksRef.current[deck]) {
+        if (deck === 'A') ytReadyARef.current = true;
+        else ytReadyBRef.current = true;
+        if (ytPendingHandoffDeckRef.current === deck) {
+          startAutoDJHandoff(deck);
+        }
       }
       return;
     }
