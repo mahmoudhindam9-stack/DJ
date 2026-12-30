@@ -38,97 +38,6 @@ const toArabicDigits = (value: number | string): string =>
   String(value).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[Number(d)]);
 
 
-interface DailyDJScheduleBlock {
-  id: string;
-  startTime: string;
-  endTime: string;
-  description: string;
-}
-
-const DAILY_DJ_SCHEDULE_STORAGE_KEY = 'dj.daily-schedule.v1';
-const DEFAULT_DAILY_DJ_SCHEDULE: DailyDJScheduleBlock[] = [
-  { id: 'morning', startTime: '10:00', endTime: '12:00', description: 'موسيقى هادئة للصباح' },
-  { id: 'birthday', startTime: '12:00', endTime: '14:00', description: 'عيد ميلاد و Birthday Party' },
-  { id: 'afternoon', startTime: '14:00', endTime: '16:00', description: 'موسيقى هادئة بعد الظهر' },
-  { id: 'afro-evening', startTime: '16:00', endTime: '18:00', description: 'Afrobeats وأغاني جنوب سودانية وأفريقية' }
-];
-
-function readDailyDJSchedule(): DailyDJScheduleBlock[] {
-  if (typeof window === 'undefined') return DEFAULT_DAILY_DJ_SCHEDULE;
-  try {
-    const saved = window.localStorage.getItem(DAILY_DJ_SCHEDULE_STORAGE_KEY);
-    if (!saved) return DEFAULT_DAILY_DJ_SCHEDULE;
-    const parsed = JSON.parse(saved);
-    if (!Array.isArray(parsed)) return DEFAULT_DAILY_DJ_SCHEDULE;
-    return parsed
-      .filter((item): item is DailyDJScheduleBlock =>
-        item && typeof item.id === 'string' &&
-        typeof item.startTime === 'string' &&
-        typeof item.endTime === 'string' &&
-        typeof item.description === 'string'
-      )
-      .slice(0, 24);
-  } catch {
-    return DEFAULT_DAILY_DJ_SCHEDULE;
-  }
-}
-
-function scheduleTimeToMinutes(value: string): number {
-  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value);
-  return match ? Number(match[1]) * 60 + Number(match[2]) : -1;
-}
-
-function getCurrentDailyDJBlock(
-  blocks: DailyDJScheduleBlock[],
-  now: Date
-): DailyDJScheduleBlock | null {
-  const currentMinutes = now.getHours() * 60 + now.getMinutes();
-  return blocks.find((block) => {
-    const start = scheduleTimeToMinutes(block.startTime);
-    const end = scheduleTimeToMinutes(block.endTime);
-    return start >= 0 && end > start && currentMinutes >= start && currentMinutes < end;
-  }) || null;
-}
-
-function validateDailyDJSchedule(blocks: DailyDJScheduleBlock[]): string {
-  if (blocks.length === 0) return 'Add at least one time block.';
-  const sorted = [...blocks].sort((a, b) => scheduleTimeToMinutes(a.startTime) - scheduleTimeToMinutes(b.startTime));
-  for (let index = 0; index < sorted.length; index += 1) {
-    const block = sorted[index];
-    const start = scheduleTimeToMinutes(block.startTime);
-    const end = scheduleTimeToMinutes(block.endTime);
-    if (!block.description.trim()) return 'Every time block needs a situation or music description.';
-    if (start < 0 || end < 0 || end <= start) return 'Each block must have a valid end time after its start time.';
-    if (index > 0 && start < scheduleTimeToMinutes(sorted[index - 1].endTime)) {
-      return 'Time blocks cannot overlap. Adjust the start or end time.';
-    }
-  }
-  return '';
-}
-
-function buildDailyDJSearchQuery(description: string): string {
-  const normalized = description.trim();
-  const isArabicMusic = /(?:\barabic\b|عربي(?:ة)?|أغاني?\s*عربي|موسيقى\s*عربي)/i.test(normalized);
-  const mood = /عيد\s*ميلاد|birthday|party|بارتي|حفلة/i.test(normalized)
-    ? 'birthday party upbeat dance'
-    : /هادئ|هدوء|chill|soft|relax|lounge/i.test(normalized)
-      ? 'chill lounge soft R&B Afro soul'
-      : /صباح|morning/i.test(normalized)
-        ? 'morning feel good'
-        : /بعد\s*الظهر|afternoon/i.test(normalized)
-          ? 'afternoon mellow feel good'
-          : /زفاف|عرس|wedding/i.test(normalized)
-            ? 'wedding celebration dance'
-            : /رياضة|تمرين|workout|gym/i.test(normalized)
-              ? 'high energy dance'
-              : /رومانسي|romantic|dinner/i.test(normalized)
-                ? 'romantic soul R&B'
-                : 'popular feel good hits';
-  const languageAndRegion = isArabicMusic
-    ? 'Arabic songs Sudanese Arabic'
-    : 'English Afrobeats Afropop South Sudanese East African';
-  return `${normalized.slice(0, 34)} ${mood} ${languageAndRegion}`.replace(/\s+/g, ' ').trim().slice(0, 120);
-}
 
 interface YouTubeMetadata {
   videoId: string;
@@ -373,21 +282,11 @@ export const DJMixerScreen: React.FC<Props> = ({
   const [ytQuery, setYtQuery] = useState('');
   const [ytResults, setYtResults] = useState<YouTubeSearchItem[]>([]);
   const [ytSearchLoading, setYtSearchLoading] = useState(false);
-  const [ytSearchError, setYtSearchError] = useState('');
-  const [ytSearchFallbackUrl, setYtSearchFallbackUrl] = useState('');
+  const [, setYtSearchError] = useState('');
   const [ytAutomationMode, setYtAutomationMode] = useState<'manual' | 'auto-a' | 'auto-b' | 'fill-both' | 'auto-dj' | 'mix-both'>('manual');
   const [ytTargetDeck, setYtTargetDeck] = useState<'A' | 'B'>('A');
   const [ytFillNextDeck, setYtFillNextDeck] = useState<'A' | 'B'>('A');
   const [ytQueue, setYtQueue] = useState<YouTubeSearchItem[]>([]);
-
-  const [dailyDJSchedule, setDailyDJSchedule] = useState<DailyDJScheduleBlock[]>(readDailyDJSchedule);
-  const [dailyDJEnabled, setDailyDJEnabled] = useState(false);
-  const [dailyDJStatus, setDailyDJStatus] = useState('');
-  const [dailyDJActiveBlockId, setDailyDJActiveBlockId] = useState<string | null>(null);
-  const dailyDJEnabledRef = useRef(false);
-  const dailyDJBusyRef = useRef(false);
-  const dailyDJAttemptedKeyRef = useRef<string | null>(null);
-  const dailyDJCurrentKeyRef = useRef<string | null>(null);
 
   const [ytAutoDjActive, setYtAutoDjActive] = useState(false);
   const [ytMetaA, setYtMetaA] = useState<YouTubeMetadata | null>(null);
@@ -418,17 +317,6 @@ export const DJMixerScreen: React.FC<Props> = ({
   ytVideoIdARef.current = ytVideoIdA;
   ytVideoIdBRef.current = ytVideoIdB;
   ytQueueRef.current = ytQueue;
-
-  dailyDJEnabledRef.current = dailyDJEnabled;
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(DAILY_DJ_SCHEDULE_STORAGE_KEY, JSON.stringify(dailyDJSchedule));
-    } catch (error) {
-      console.warn('Could not save the DJ daily schedule on this device:', error);
-    }
-  }, [dailyDJSchedule]);
-
 
   const assignYouTubeToDeck = (deck: 'A' | 'B', item: YouTubeSearchItem) => {
     onPauseMainPlayer();
@@ -491,7 +379,6 @@ export const DJMixerScreen: React.FC<Props> = ({
     if (!query) return;
     setYtSearchLoading(true);
     setYtSearchError('');
-    setYtSearchFallbackUrl('');
     setYtResults([]);
     const directVideoId = extractYouTubeVideoId(query);
     try {
@@ -528,8 +415,7 @@ export const DJMixerScreen: React.FC<Props> = ({
           : 'Song-name search needs the YouTube API key in Vercel. Open YouTube results and paste a video link here for now.')
         : rawMessage);
       if (missingApiKey) {
-        setYtSearchFallbackUrl('https://www.youtube.com/results?search_query=' + encodeURIComponent(query));
-      }
+        }
     } finally {
       setYtSearchLoading(false);
     }
@@ -595,135 +481,6 @@ export const DJMixerScreen: React.FC<Props> = ({
     setPlayingB(false);
   };
 
-
-  const updateDailyDJBlock = (id: string, patch: Partial<DailyDJScheduleBlock>) => {
-    setDailyDJSchedule((current) => current.map((block) => block.id === id ? { ...block, ...patch } : block));
-  };
-
-  const addDailyDJBlock = () => {
-    if (dailyDJSchedule.length >= 24) return;
-    const id = typeof crypto !== 'undefined' && 'randomUUID' in crypto
-      ? crypto.randomUUID()
-      : `block-${Date.now()}-${dailyDJSchedule.length}`;
-    setDailyDJSchedule((current) => [
-      ...current,
-      { id, startTime: '18:00', endTime: '20:00', description: '' }
-    ]);
-  };
-
-  const startScheduledDJBlock = async (block: DailyDJScheduleBlock, scheduleKey: string) => {
-    if (dailyDJBusyRef.current || dailyDJAttemptedKeyRef.current === scheduleKey) return;
-    if (!ytPlayerReadyA || !ytPlayerReadyB || !ytPlayerARef.current || !ytPlayerBRef.current) {
-      setDailyDJStatus(isRtlAr ? 'في انتظار جاهزية مشغلي YouTube للديكين...' : 'Waiting for both YouTube deck players to become ready...');
-      return;
-    }
-
-    dailyDJBusyRef.current = true;
-    dailyDJAttemptedKeyRef.current = scheduleKey;
-    const query = buildDailyDJSearchQuery(block.description);
-    setDailyDJStatus(isRtlAr ? `جارٍ تجهيز الموسيقى: ${block.description}` : `Preparing music for: ${block.description}`);
-
-    try {
-      const response = await fetch('/api/youtube/search?q=' + encodeURIComponent(query) + '&limit=50', {
-        headers: { Accept: 'application/json' }
-      });
-      const payload = await response.json().catch(() => null) as {
-        ok?: boolean;
-        error?: string;
-        items?: YouTubeSearchItem[];
-      } | null;
-      if (!response.ok || !payload?.ok) {
-        throw new Error(payload?.error || ('Scheduled YouTube search failed (HTTP ' + response.status + ').'));
-      }
-
-      const items = (payload.items || []).filter((item, index, all) =>
-        item.id && all.findIndex((candidate) => candidate.id === item.id) === index
-      );
-      if (items.length === 0) throw new Error(isRtlAr ? 'لم يعثر YouTube على أغنيات لهذه الفترة.' : 'YouTube did not return tracks for this time block.');
-
-      const currentBlock = getCurrentDailyDJBlock(dailyDJSchedule, new Date());
-      if (!dailyDJEnabledRef.current || currentBlock?.id !== block.id) return;
-
-      stopAutoDJ();
-      ytQueueRef.current = items;
-      setYtQueue(items);
-      setYtQuery(query);
-      setYtSearchError('');
-      setYtAutomationMode('auto-dj');
-      dailyDJCurrentKeyRef.current = scheduleKey;
-      setDailyDJActiveBlockId(block.id);
-      setDailyDJStatus(isRtlAr
-        ? `يعمل الآن: ${block.description} — تم تجهيز ${items.length} مقطعًا`
-        : `Now playing: ${block.description} — ${items.length} tracks prepared`);
-      startAutoDJ();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Could not prepare the scheduled music.';
-      setDailyDJStatus(message);
-      setYtSearchError(message);
-    } finally {
-      dailyDJBusyRef.current = false;
-    }
-  };
-
-  const startDailyDJSchedule = () => {
-    const validationError = validateDailyDJSchedule(dailyDJSchedule);
-    if (validationError) {
-      setDailyDJStatus(isRtlAr ? 'راجع الأوقات والأوصاف؛ توجد فترة غير صحيحة أو متداخلة.' : validationError);
-      return;
-    }
-    if (!ytPlayerReadyA || !ytPlayerReadyB || !ytPlayerARef.current || !ytPlayerBRef.current) {
-      setDailyDJStatus(isRtlAr ? 'انتظر حتى يجهز مشغلا YouTube في الديكين.' : 'Wait until both YouTube deck players are ready, then start the schedule.');
-      return;
-    }
-    stopAutoDJ();
-    dailyDJAttemptedKeyRef.current = null;
-    dailyDJCurrentKeyRef.current = null;
-    dailyDJEnabledRef.current = true;
-    setDailyDJEnabled(true);
-    setDailyDJActiveBlockId(null);
-    setDailyDJStatus(isRtlAr ? 'تم تفعيل الجدول. سيبدأ عند دخول الفترة المحددة.' : 'Daily schedule is armed. Music will start when the next time block begins.');
-  };
-
-  const stopDailyDJSchedule = () => {
-    dailyDJEnabledRef.current = false;
-    setDailyDJEnabled(false);
-    dailyDJBusyRef.current = false;
-    dailyDJAttemptedKeyRef.current = null;
-    dailyDJCurrentKeyRef.current = null;
-    setDailyDJActiveBlockId(null);
-    stopAutoDJ();
-    setDailyDJStatus(isRtlAr ? 'تم إيقاف الجدول اليومي.' : 'Daily schedule stopped.');
-  };
-
-  useEffect(() => {
-    if (!dailyDJEnabled) return;
-
-    const checkSchedule = () => {
-      if (!dailyDJEnabledRef.current) return;
-      const now = new Date();
-      const block = getCurrentDailyDJBlock(dailyDJSchedule, now);
-
-      if (!block) {
-        if (dailyDJCurrentKeyRef.current) {
-          stopAutoDJ();
-          dailyDJCurrentKeyRef.current = null;
-          dailyDJAttemptedKeyRef.current = null;
-          setDailyDJActiveBlockId(null);
-          setDailyDJStatus(isRtlAr ? 'لا توجد فترة مجدولة الآن. سيبدأ تلقائيًا عند الفترة التالية.' : 'No scheduled block is active. The next block will start automatically.');
-        }
-        return;
-      }
-
-      const dateKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
-      const scheduleKey = `${dateKey}:${block.id}`;
-      if (dailyDJCurrentKeyRef.current === scheduleKey || dailyDJAttemptedKeyRef.current === scheduleKey) return;
-      void startScheduledDJBlock(block, scheduleKey);
-    };
-
-    checkSchedule();
-    const timer = window.setInterval(checkSchedule, 10000);
-    return () => window.clearInterval(timer);
-  }, [dailyDJEnabled, dailyDJSchedule, ytPlayerReadyA, ytPlayerReadyB]);
 
   const playBothYouTubeDecks = () => {
     if (!ytVideoIdA || !ytVideoIdB || !ytPlayerARef.current || !ytPlayerBRef.current) {
@@ -1169,18 +926,6 @@ export const DJMixerScreen: React.FC<Props> = ({
             )}
           </div>
         </div>
-        {ytSearchError && (
-          <div role="status" className="mt-2 flex flex-wrap items-center gap-2 text-xs text-amber-300">
-            <span>{ytSearchError}</span>
-            {ytSearchFallbackUrl && (
-              <a href={ytSearchFallbackUrl} target="_blank" rel="noopener noreferrer"
-                className="rounded-lg border px-2.5 py-1.5 font-bold underline underline-offset-2"
-                style={{ borderColor: 'var(--dj-mixer-primary)', color: 'var(--dj-mixer-primary)' }}>
-                {isRtlAr ? 'افتح نتائج YouTube' : 'Open YouTube results'}
-              </a>
-            )}
-          </div>
-        )}
         {ytResults.length > 0 && (
           <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2 max-h-52 overflow-y-auto pr-1">
             {ytResults.map((item) => (
@@ -1220,82 +965,7 @@ export const DJMixerScreen: React.FC<Props> = ({
         </div>
         {ytQueue.length > 0 && <div className="mt-2 flex gap-2 overflow-x-auto">{ytQueue.slice(0, 8).map((item, index) => <span key={item.id + '-' + index} className="max-w-52 shrink-0 truncate rounded bg-slate-950 px-2 py-1 text-[10px] text-slate-300">{index + 1}. {item.title}</span>)}</div>}
 
-        <div className="mt-4 rounded-xl border border-slate-700 bg-slate-950/60 p-3" data-testid="daily-dj-schedule">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-sm font-extrabold text-white">{isRtlAr ? 'جدول DJ اليومي حسب الحالة والوقت' : 'Daily Auto DJ schedule'}</div>
-              <p className="mt-1 text-[10px] leading-relaxed text-slate-400">
-                {isRtlAr
-                  ? 'اكتب الحالة وحدد وقت البداية والنهاية. الافتراضي إنجليزي وأفرو وأغاني جنوب سودانية وشرق أفريقية؛ اكتب «عربي» أو Arabic داخل الوصف لطلب الموسيقى العربية.'
-                  : 'Describe each situation and set its start/end time. Default search is English, Afrobeats, South Sudanese and East African music. Include “Arabic” or “عربي” in a block to request Arabic songs.'}
-              </p>
-            </div>
-            <span className="rounded-full border border-slate-700 px-2 py-1 text-[10px] text-slate-300">
-              {isRtlAr ? 'يتكرر يوميًا حسب توقيت الجهاز' : 'Repeats daily · device local time'}
-            </span>
-          </div>
 
-          <div className="mt-3 space-y-2">
-            {dailyDJSchedule.map((block, index) => (
-              <div key={block.id} className="grid grid-cols-1 gap-2 rounded-lg border border-slate-800 bg-slate-900/70 p-2 md:grid-cols-[108px_108px_minmax(0,1fr)_auto] md:items-center">
-                <label className="flex items-center gap-2 text-[10px] text-slate-400">
-                  <span className="w-9 shrink-0">{isRtlAr ? 'من' : 'From'}</span>
-                  <input type="time" value={block.startTime} disabled={dailyDJEnabled}
-                    onChange={(event) => updateDailyDJBlock(block.id, { startTime: event.target.value })}
-                    className="min-w-0 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white disabled:opacity-60" />
-                </label>
-                <label className="flex items-center gap-2 text-[10px] text-slate-400">
-                  <span className="w-9 shrink-0">{isRtlAr ? 'إلى' : 'To'}</span>
-                  <input type="time" value={block.endTime} disabled={dailyDJEnabled}
-                    onChange={(event) => updateDailyDJBlock(block.id, { endTime: event.target.value })}
-                    className="min-w-0 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white disabled:opacity-60" />
-                </label>
-                <input type="text" value={block.description} maxLength={100} disabled={dailyDJEnabled}
-                  onChange={(event) => updateDailyDJBlock(block.id, { description: event.target.value })}
-                  placeholder={isRtlAr ? 'مثال: عيد ميلاد، موسيقى هادئة، أفرو...' : 'Example: birthday party, chill morning, Afrobeat...'}
-                  className="min-w-0 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 disabled:opacity-60" />
-                <button type="button" onClick={() => setDailyDJSchedule((current) => current.filter((item) => item.id !== block.id))}
-                  disabled={dailyDJEnabled || dailyDJSchedule.length <= 1}
-                  aria-label={isRtlAr ? 'حذف الفترة' : 'Remove time block'}
-                  className="rounded-md border border-rose-500/30 px-2.5 py-2 text-[10px] font-bold text-rose-300 disabled:opacity-40">
-                  {isRtlAr ? 'حذف' : 'Remove'}
-                </button>
-                <span className="md:col-span-4 text-[9px] text-slate-500">{isRtlAr ? `الفترة ${index + 1}` : `Block ${index + 1}`}</span>
-              </div>
-            ))}
-          </div>
-
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <button type="button" onClick={addDailyDJBlock} disabled={dailyDJEnabled || dailyDJSchedule.length >= 24}
-              className="rounded-lg border border-slate-600 px-3 py-2 text-[10px] font-bold text-slate-200 disabled:opacity-40">
-              {isRtlAr ? '+ إضافة فترة' : '+ Add time block'}
-            </button>
-            {!dailyDJEnabled ? (
-              <button type="button" onClick={startDailyDJSchedule}
-                className="rounded-lg bg-emerald-600 px-4 py-2 text-[10px] font-extrabold text-white hover:bg-emerald-500">
-                {isRtlAr ? 'تشغيل الجدول اليومي' : 'Start daily schedule'}
-              </button>
-            ) : (
-              <button type="button" onClick={stopDailyDJSchedule}
-                className="rounded-lg bg-amber-600 px-4 py-2 text-[10px] font-extrabold text-white hover:bg-amber-500">
-                {isRtlAr ? 'إيقاف الجدول' : 'Stop schedule'}
-              </button>
-            )}
-            {dailyDJEnabled && <span className="rounded-full bg-emerald-500/15 px-2 py-1 text-[10px] font-bold text-emerald-300">{isRtlAr ? 'الجدول مفعّل' : 'Schedule active'}</span>}
-          </div>
-
-          {validateDailyDJSchedule(dailyDJSchedule) && (
-            <div role="alert" className="mt-2 text-[10px] text-amber-300">
-              {isRtlAr ? 'تأكد من أن كل فترة لها وصف صحيح، وأن أوقاتها لا تتداخل.' : validateDailyDJSchedule(dailyDJSchedule)}
-            </div>
-          )}
-          {dailyDJStatus && <div role="status" className="mt-2 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-[10px] text-slate-200">{dailyDJStatus}</div>}
-          <p className="mt-2 text-[9px] leading-relaxed text-slate-500">
-            {isRtlAr
-              ? 'مهم: اترك صفحة DJ مفتوحة والجهاز مستيقظًا. الجدول يعمل من المتصفح، وليس أثناء إغلاق الصفحة أو إيقاف الجهاز.'
-              : 'Keep the DJ page open and the device awake. The browser schedule cannot run while the page is closed or the device is asleep.'}
-          </p>
-        </div>
 
       </section>
 
