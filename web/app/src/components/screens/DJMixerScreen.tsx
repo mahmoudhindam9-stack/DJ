@@ -288,7 +288,7 @@ const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
       const player = new window.YT.Player(host.id, {
         width: '100%',
         height: '210',
-        videoId: latestVideoIdRef.current || undefined,
+        ...(latestVideoIdRef.current ? { videoId: latestVideoIdRef.current } : {}),
         playerVars: {
           autoplay: 0,
           controls: 1,
