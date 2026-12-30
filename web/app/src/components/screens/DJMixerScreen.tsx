@@ -176,68 +176,29 @@ function ensureYouTubeIframeApi(): Promise<void> {
   if (window.YT?.Player) return Promise.resolve();
   if (youtubeIframeApiPromise) return youtubeIframeApiPromise;
 
-  const pending = new Promise<void>((resolve, reject) => {
-    let settled = false;
-    let pollTimer: number | null = null;
-    let timeoutTimer: number | null = null;
-
-    const cleanup = () => {
-      if (pollTimer !== null) window.clearInterval(pollTimer);
-      if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
-    };
-    const fail = (error: Error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(error);
-    };
-    const ready = () => {
-      if (settled || !window.YT?.Player) return;
-      settled = true;
-      cleanup();
+  youtubeIframeApiPromise = new Promise<void>((resolve, reject) => {
+    const timeout = window.setTimeout(() => reject(new Error('YouTube player API did not load.')), 15000);
+    const previousCallback = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      previousCallback?.();
+      window.clearTimeout(timeout);
       resolve();
     };
 
-    timeoutTimer = window.setTimeout(
-      () => fail(new Error('YouTube player API did not become ready within 20 seconds. Check that youtube.com scripts are allowed by the browser or network.')),
-      20000
-    );
-
-    const previousCallback = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      try {
-        previousCallback?.();
-      } catch (error) {
-        console.warn('Previous YouTube IFrame API callback failed:', error);
-      }
-      ready();
-    };
-
-    // The API can finish before the DJ screen mounts. Polling also protects
-    // against another script replacing the single global ready callback.
-    pollTimer = window.setInterval(ready, 100);
-
-    let script = document.querySelector<HTMLScriptElement>(
-      'script[data-dj-youtube-iframe-api="true"], script[src*="youtube.com/iframe_api"]'
-    );
+    let script = document.querySelector<HTMLScriptElement>('script[data-dj-youtube-iframe-api="true"]');
     if (!script) {
       script = document.createElement('script');
       script.src = 'https://www.youtube.com/iframe_api';
       script.async = true;
       script.dataset.djYoutubeIframeApi = 'true';
+      script.onerror = () => {
+        window.clearTimeout(timeout);
+        reject(new Error('Could not load the official YouTube player API.'));
+      };
+      document.head.appendChild(script);
     }
-    script.addEventListener('error', () => {
-      fail(new Error('The browser could not download https://www.youtube.com/iframe_api.'));
-    }, { once: true });
-    if (!document.head.contains(script)) document.head.appendChild(script);
-    ready();
   });
 
-  youtubeIframeApiPromise = pending.catch((error: unknown) => {
-    // Allow a later screen mount to make a clean retry after a transient failure.
-    youtubeIframeApiPromise = null;
-    throw error;
-  });
   return youtubeIframeApiPromise;
 }
 
@@ -247,7 +208,7 @@ interface YouTubeDeckEmbedProps {
   playRequest: number;
   onReady: (player: YouTubePlayerApi) => void;
   onStateChange: (state: number) => void;
-  onError: (code: number, message?: string) => void;
+  onError: (code: number) => void;
 }
 
 const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
@@ -269,40 +230,15 @@ const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
 
   useEffect(() => {
     let disposed = false;
-
-    const initializePlayer = async () => {
-      await ensureYouTubeIframeApi();
-
-      // React commits the host div before effects, but waiting one animation
-      // frame guarantees YouTube receives the live, unique element for this deck.
-      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
-      const host = hostRef.current;
-      if (disposed) return;
-      if (!host || !host.isConnected || !host.id || document.getElementById(host.id) !== host) {
-        throw new Error(`Deck ${deck} YouTube player container is not mounted in the page.`);
-      }
-      if (!window.YT?.Player) {
-        throw new Error('The YouTube IFrame API loaded without exposing YT.Player.');
-      }
-
-      const player = new window.YT.Player(host.id, {
+    void ensureYouTubeIframeApi().then(() => {
+      if (disposed || !hostRef.current || !window.YT?.Player) return;
+      const player = new window.YT.Player(hostRef.current, {
         width: '100%',
         height: '210',
-        ...(latestVideoIdRef.current ? { videoId: latestVideoIdRef.current } : {}),
-        playerVars: {
-          autoplay: 0,
-          controls: 1,
-          rel: 0,
-          playsinline: 1,
-          enablejsapi: 1,
-          origin: window.location.origin
-        },
+        videoId: videoId || undefined,
+        playerVars: { autoplay: 0, controls: 1, rel: 0, playsinline: 1, origin: window.location.origin },
         events: {
           onReady: (event: any) => {
-            if (disposed) {
-              try { event.target?.destroy?.(); } catch { /* ignore late ready after unmount */ }
-              return;
-            }
             playerRef.current = event.target as YouTubePlayerApi;
             onReadyRef.current(playerRef.current);
             const latestVideoId = latestVideoIdRef.current;
@@ -319,13 +255,9 @@ const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
         }
       });
       playerRef.current = player as YouTubePlayerApi;
-    };
-
-    void initializePlayer().catch((error: unknown) => {
-      if (disposed) return;
-      const message = error instanceof Error ? error.message : String(error);
-      onErrorRef.current(-1, message);
-      console.error(`Deck ${deck} YouTube IFrame API initialization failed:`, error);
+    }).catch((error: unknown) => {
+      if (!disposed) onErrorRef.current(-1);
+      console.error('YouTube IFrame API initialization failed:', error);
     });
 
     return () => {
@@ -1413,9 +1345,7 @@ export const DJMixerScreen: React.FC<Props> = ({
               player.setVolume(Math.round(volA * gain * 100));
             }}
             onStateChange={(state) => handleYouTubePlayerState('A', state)}
-            onError={(code, message) => setYtSearchError(message
-              ? (isRtlAr ? ('تعذر تهيئة مشغل Deck A: ' + message) : ('Deck A initialization failed: ' + message))
-              : (isRtlAr ? ('تعذر تشغيل فيديو Deck A (رمز ' + code + ').') : ('Deck A YouTube player error (' + code + ').')))} />
+            onError={(code) => setYtSearchError(isRtlAr ? ('تعذر تشغيل فيديو Deck A (رمز ' + code + ').') : ('Deck A YouTube player error (' + code + ').'))} />
           {ytMetaA ? <div className="mt-1 truncate text-[10px] font-bold text-cyan-200">{ytMetaA.title} · {ytMetaA.authorName}</div> : <div className="mt-1 text-[10px] text-slate-500">{isRtlAr ? 'اختر نتيجة من البحث لتحميل Deck A.' : 'Choose a search result above to load Deck A.'}</div>}
         </div>
         {/* Deck A Jog Wheel + Pitch/Tempo Fader */}
@@ -1836,9 +1766,7 @@ export const DJMixerScreen: React.FC<Props> = ({
               player.setVolume(Math.round(volB * gain * 100));
             }}
             onStateChange={(state) => handleYouTubePlayerState('B', state)}
-            onError={(code, message) => setYtSearchError(message
-              ? (isRtlAr ? ('تعذر تهيئة مشغل Deck B: ' + message) : ('Deck B initialization failed: ' + message))
-              : (isRtlAr ? ('تعذر تشغيل فيديو Deck B (رمز ' + code + ').') : ('Deck B YouTube player error (' + code + ').')))} />
+            onError={(code) => setYtSearchError(isRtlAr ? ('تعذر تشغيل فيديو Deck B (رمز ' + code + ').') : ('Deck B YouTube player error (' + code + ').'))} />
           {ytMetaB ? <div className="mt-1 truncate text-[10px] font-bold text-pink-200">{ytMetaB.title} · {ytMetaB.authorName}</div> : <div className="mt-1 text-[10px] text-slate-500">{isRtlAr ? 'اختر نتيجة من البحث لتحميل Deck B.' : 'Choose a search result above to load Deck B.'}</div>}
         </div>
         {/* Deck B Jog Wheel + Pitch/Tempo Fader */}
