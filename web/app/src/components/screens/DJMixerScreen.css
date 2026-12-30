@@ -185,3 +185,149 @@
   box-shadow: 0 0 8px currentColor;
   pointer-events: none;
 }
+
+
+/* DJ mixer follows the app's selected theme instead of forcing a dark palette. */
+.dj-mixer-themed {
+  color-scheme: light;
+  background-color: var(--dj-mixer-background, #080c14) !important;
+  color: var(--dj-mixer-text, #f8fafc) !important;
+}
+.dj-mixer-themed[data-theme-mode="dark"] {
+  color-scheme: dark;
+}
+
+/* Deep surfaces, cards and controls. Hardware gradients/vinyl textures remain intentional. */
+.dj-mixer-themed [class~="bg-slate-950"] {
+  background-color: var(--dj-mixer-background) !important;
+}
+.dj-mixer-themed [class~="bg-slate-950/80"],
+.dj-mixer-themed [class~="bg-slate-950/85"],
+.dj-mixer-themed [class~="bg-slate-950/90"],
+.dj-mixer-themed [class~="bg-slate-900"],
+.dj-mixer-themed [class~="bg-slate-900/95"] {
+  background-color: var(--dj-mixer-surface) !important;
+}
+.dj-mixer-themed [class~="bg-slate-800"] {
+  background-color: var(--dj-mixer-surface-variant) !important;
+}
+.dj-mixer-themed [class~="bg-slate-700"] {
+  background-color: var(--dj-mixer-surface-hover) !important;
+}
+.dj-mixer-themed [class*="border-slate-"] {
+  border-color: var(--dj-mixer-border) !important;
+}
+.dj-mixer-themed [class~="text-white"],
+.dj-mixer-themed [class~="text-slate-100"],
+.dj-mixer-themed [class~="text-slate-200"] {
+  color: var(--dj-mixer-text) !important;
+}
+.dj-mixer-themed [class~="text-slate-300"],
+.dj-mixer-themed [class~="text-slate-400"] {
+  color: var(--dj-mixer-text-secondary) !important;
+}
+.dj-mixer-themed [class~="text-slate-500"] {
+  color: var(--dj-mixer-text-muted) !important;
+}
+
+/* Deck A and Deck B accents are taken from each app theme. */
+.dj-mixer-themed [class*="bg-cyan-"] {
+  background-color: color-mix(in srgb, var(--dj-mixer-accent-a) 17%, transparent) !important;
+}
+.dj-mixer-themed [class*="hover:bg-cyan-"]:hover {
+  background-color: color-mix(in srgb, var(--dj-mixer-accent-a) 27%, transparent) !important;
+}
+.dj-mixer-themed [class*="border-cyan-"] {
+  border-color: color-mix(in srgb, var(--dj-mixer-accent-a) 62%, var(--dj-mixer-border)) !important;
+}
+.dj-mixer-themed [class*="text-cyan-"] {
+  color: var(--dj-mixer-accent-a) !important;
+}
+.dj-mixer-themed [class*="bg-pink-"] {
+  background-color: color-mix(in srgb, var(--dj-mixer-accent-b) 17%, transparent) !important;
+}
+.dj-mixer-themed [class*="hover:bg-pink-"]:hover {
+  background-color: color-mix(in srgb, var(--dj-mixer-accent-b) 27%, transparent) !important;
+}
+.dj-mixer-themed [class*="border-pink-"] {
+  border-color: color-mix(in srgb, var(--dj-mixer-accent-b) 62%, var(--dj-mixer-border)) !important;
+}
+.dj-mixer-themed [class*="text-pink-"] {
+  color: var(--dj-mixer-accent-b) !important;
+}
+
+/* Central mixer controls, EQ and sampler follow the selected primary/secondary colors. */
+.dj-mixer-themed [class*="bg-purple-"] {
+  background-color: color-mix(in srgb, var(--dj-mixer-primary) 22%, var(--dj-mixer-surface)) !important;
+}
+.dj-mixer-themed [class*="border-purple-"] {
+  border-color: color-mix(in srgb, var(--dj-mixer-primary) 55%, var(--dj-mixer-border)) !important;
+}
+.dj-mixer-themed [class*="text-purple-"] {
+  color: var(--dj-mixer-primary) !important;
+}
+.dj-mixer-themed [class*="bg-amber-"] {
+  background-color: color-mix(in srgb, var(--dj-mixer-secondary) 22%, var(--dj-mixer-surface)) !important;
+}
+.dj-mixer-themed [class*="border-amber-"] {
+  border-color: color-mix(in srgb, var(--dj-mixer-secondary) 55%, var(--dj-mixer-border)) !important;
+}
+.dj-mixer-themed [class*="text-amber-"] {
+  color: var(--dj-mixer-secondary) !important;
+}
+.dj-mixer-themed [class*="accent-cyan-"] {
+  accent-color: var(--dj-mixer-accent-a) !important;
+}
+.dj-mixer-themed [class*="accent-pink-"] {
+  accent-color: var(--dj-mixer-accent-b) !important;
+}
+.dj-mixer-themed [class*="accent-purple-"] {
+  accent-color: var(--dj-mixer-primary) !important;
+}
+.dj-mixer-themed [class*="bg-blue-"] {
+  background-color: color-mix(in srgb, var(--dj-mixer-primary) 18%, transparent) !important;
+}
+.dj-mixer-themed [class*="border-blue-"] {
+  border-color: color-mix(in srgb, var(--dj-mixer-primary) 55%, var(--dj-mixer-border)) !important;
+}
+.dj-mixer-themed [class*="text-blue-"] {
+  color: var(--dj-mixer-primary) !important;
+}
+.dj-mixer-themed [class~="bg-red-600"] {
+  background-color: var(--dj-mixer-primary) !important;
+}
+.dj-mixer-themed [class~="hover:bg-red-500"]:hover {
+  background-color: var(--dj-mixer-primary-hover) !important;
+}
+.dj-mixer-themed [class~="border-red-500/25"] {
+  border-color: color-mix(in srgb, var(--dj-mixer-primary) 35%, var(--dj-mixer-border)) !important;
+}
+.dj-mixer-themed [class~="text-red-200"] {
+  color: var(--dj-mixer-primary) !important;
+}
+.dj-mixer-themed [class*="focus:border-cyan-"]:focus,
+.dj-mixer-themed [class*="focus:border-red-"]:focus {
+  border-color: var(--dj-mixer-primary) !important;
+}
+.dj-mixer-themed input[type="range"] {
+  accent-color: var(--dj-mixer-primary);
+}
+.dj-mixer-themed input:not([type="range"]),
+.dj-mixer-themed select {
+  color: var(--dj-mixer-text) !important;
+  border-color: var(--dj-mixer-border) !important;
+}
+.dj-mixer-themed input::placeholder {
+  color: var(--dj-mixer-text-muted) !important;
+  opacity: 1;
+}
+.dj-mixer-themed select option {
+  background: var(--dj-mixer-surface);
+  color: var(--dj-mixer-text);
+}
+.dj-mixer-themed a:focus-visible,
+.dj-mixer-themed button:focus-visible,
+.dj-mixer-themed input:focus-visible,
+.dj-mixer-themed select:focus-visible {
+  outline-color: var(--dj-mixer-primary);
+}
