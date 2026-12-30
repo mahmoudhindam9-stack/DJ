@@ -2025,7 +2025,7 @@ async function handleApi(req, res) {
         endpoint.search = new URLSearchParams({
           part: 'snippet',
           type: 'video',
-          maxResults: '10',
+          maxResults: String(Math.min(50, Math.max(1, Number(requestUrl.searchParams.get('limit')) || 10))),
           order: 'relevance',
           videoEmbeddable: 'true',
           safeSearch: 'moderate',
