@@ -156,6 +156,8 @@ interface YouTubePlayerApi {
   loadVideoById: (videoId: string) => void;
   cueVideoById: (videoId: string) => void;
   setVolume: (volume: number) => void;
+  getCurrentTime: () => number;
+  getDuration: () => number;
   destroy: () => void;
 }
 
@@ -408,6 +410,10 @@ export const DJMixerScreen: React.FC<Props> = ({
   const ytReadyBRef = useRef(false);
   const ytPendingHandoffDeckRef = useRef<'A' | 'B' | null>(null);
   const ytQueuedDecksRef = useRef({ A: false, B: false });
+  const ytCurrentAutoDeckRef = useRef<'A' | 'B'>('A');
+  const ytTransitioningFromRef = useRef<'A' | 'B' | null>(null);
+  const ytCrossfadeTimerRef = useRef<number | null>(null);
+  const ytTransitionGuardTimerRef = useRef<number | null>(null);
   ytVideoIdARef.current = ytVideoIdA;
   ytVideoIdBRef.current = ytVideoIdB;
   ytQueueRef.current = ytQueue;
@@ -538,6 +544,12 @@ export const DJMixerScreen: React.FC<Props> = ({
       setYtSearchError(isRtlAr ? 'انتظر حتى يجهز مشغلا الديكين.' : 'Wait until the deck players are ready.');
       return;
     }
+    if (ytCrossfadeTimerRef.current !== null) window.clearInterval(ytCrossfadeTimerRef.current);
+    if (ytTransitionGuardTimerRef.current !== null) window.clearTimeout(ytTransitionGuardTimerRef.current);
+    ytCrossfadeTimerRef.current = null;
+    ytTransitionGuardTimerRef.current = null;
+    ytCurrentAutoDeckRef.current = 'A';
+    ytTransitioningFromRef.current = null;
     ytAutoDjActiveRef.current = true;
     setYtAutoDjActive(true);
     ytAutoIndexRef.current = Math.min(2, queue.length);
@@ -564,6 +576,12 @@ export const DJMixerScreen: React.FC<Props> = ({
   const stopAutoDJ = () => {
     ytAutoDjActiveRef.current = false;
     setYtAutoDjActive(false);
+    if (ytCrossfadeTimerRef.current !== null) window.clearInterval(ytCrossfadeTimerRef.current);
+    if (ytTransitionGuardTimerRef.current !== null) window.clearTimeout(ytTransitionGuardTimerRef.current);
+    ytCrossfadeTimerRef.current = null;
+    ytTransitionGuardTimerRef.current = null;
+    ytCurrentAutoDeckRef.current = 'A';
+    ytTransitioningFromRef.current = null;
     ytReadyARef.current = false;
     ytReadyBRef.current = false;
     ytPendingHandoffDeckRef.current = null;
@@ -716,7 +734,14 @@ export const DJMixerScreen: React.FC<Props> = ({
     ytPlayerBRef.current.playVideo();
   };
 
+  const getYouTubeDeckTargetVolume = (deck: 'A' | 'B') => {
+    const gainA = crossfader <= 0 ? 1 : Math.max(0, 1 - crossfader);
+    const gainB = crossfader >= 0 ? 1 : Math.max(0, 1 + crossfader);
+    return Math.max(0, Math.min(100, Math.round((deck === 'A' ? volA * gainA : volB * gainB) * 100)));
+  };
+
   const startAutoDJHandoff = (nextDeck: 'A' | 'B') => {
+    if (ytTransitioningFromRef.current) return;
     const nextReady = nextDeck === 'A' ? ytReadyARef.current : ytReadyBRef.current;
     const nextPlayer = nextDeck === 'A' ? ytPlayerARef.current : ytPlayerBRef.current;
     if (!nextReady || !nextPlayer) {
@@ -724,8 +749,18 @@ export const DJMixerScreen: React.FC<Props> = ({
       return;
     }
 
+    const endedDeck: 'A' | 'B' = nextDeck === 'A' ? 'B' : 'A';
+    const oldPlayer = endedDeck === 'A' ? ytPlayerARef.current : ytPlayerBRef.current;
+    const oldDuration = oldPlayer?.getDuration?.() || 0;
+    const oldTime = oldPlayer?.getCurrentTime?.() || 0;
+    const secondsRemaining = Math.max(0, oldDuration - oldTime);
+    const fadeDurationMs = Math.min(8000, Math.round(secondsRemaining * 1000));
+
     ytPendingHandoffDeckRef.current = null;
     ytQueuedDecksRef.current[nextDeck] = false;
+    ytCurrentAutoDeckRef.current = nextDeck;
+    ytTransitioningFromRef.current = endedDeck;
+
     if (nextDeck === 'A') {
       ytReadyARef.current = false;
       setYtPlayingA(true);
@@ -735,23 +770,84 @@ export const DJMixerScreen: React.FC<Props> = ({
       setYtPlayingB(true);
       setPlayingB(true);
     }
+
+    const oldTargetVolume = getYouTubeDeckTargetVolume(endedDeck);
+    const nextTargetVolume = getYouTubeDeckTargetVolume(nextDeck);
+    nextPlayer.setVolume(fadeDurationMs > 0 ? 0 : nextTargetVolume);
     nextPlayer.playVideo();
 
-    const endedDeck: 'A' | 'B' = nextDeck === 'A' ? 'B' : 'A';
-    const nextItem = ytQueueRef.current[ytAutoIndexRef.current];
-    if (nextItem) {
-      ytQueuedDecksRef.current[endedDeck] = true;
-      assignYouTubeToDeck(endedDeck, nextItem);
-      // Only a real IFrame API CUED event can mark this deck ready for the next handoff.
-      if (endedDeck === 'A') ytReadyARef.current = false;
-      else ytReadyBRef.current = false;
-      ytAutoIndexRef.current += 1;
-    } else {
-      ytQueuedDecksRef.current[endedDeck] = false;
-      if (endedDeck === 'A') ytReadyARef.current = false;
-      else ytReadyBRef.current = false;
+    const finishHandoff = () => {
+      if (ytCrossfadeTimerRef.current !== null) {
+        window.clearInterval(ytCrossfadeTimerRef.current);
+        ytCrossfadeTimerRef.current = null;
+      }
+      oldPlayer?.setVolume(0);
+
+      const nextItem = ytQueueRef.current[ytAutoIndexRef.current];
+      if (nextItem) {
+        ytQueuedDecksRef.current[endedDeck] = true;
+        assignYouTubeToDeck(endedDeck, nextItem);
+        // Only a real IFrame API CUED event can mark this deck ready for the next handoff.
+        if (endedDeck === 'A') ytReadyARef.current = false;
+        else ytReadyBRef.current = false;
+        ytAutoIndexRef.current += 1;
+      } else {
+        ytQueuedDecksRef.current[endedDeck] = false;
+        if (endedDeck === 'A') ytReadyARef.current = false;
+        else ytReadyBRef.current = false;
+      }
+
+      // Some ended events are suppressed when the old video is replaced; avoid a stale guard.
+      if (ytTransitionGuardTimerRef.current !== null) window.clearTimeout(ytTransitionGuardTimerRef.current);
+      ytTransitionGuardTimerRef.current = window.setTimeout(() => {
+        if (ytTransitioningFromRef.current === endedDeck) ytTransitioningFromRef.current = null;
+        ytTransitionGuardTimerRef.current = null;
+      }, 2500);
+    };
+
+    if (fadeDurationMs <= 0) {
+      finishHandoff();
+      return;
     }
+
+    const fadeStartedAt = Date.now();
+    if (ytCrossfadeTimerRef.current !== null) window.clearInterval(ytCrossfadeTimerRef.current);
+    ytCrossfadeTimerRef.current = window.setInterval(() => {
+      const progress = Math.min(1, (Date.now() - fadeStartedAt) / fadeDurationMs);
+      oldPlayer?.setVolume(Math.round(oldTargetVolume * (1 - progress)));
+      nextPlayer.setVolume(Math.round(nextTargetVolume * progress));
+      if (progress >= 1) finishHandoff();
+    }, 120);
   };
+
+  useEffect(() => {
+    if (!ytAutoDjActive) return;
+
+    const watchTrackEnd = () => {
+      if (!ytAutoDjActiveRef.current || ytTransitioningFromRef.current) return;
+      const currentDeck = ytCurrentAutoDeckRef.current;
+      const nextDeck: 'A' | 'B' = currentDeck === 'A' ? 'B' : 'A';
+      const currentPlayer = currentDeck === 'A' ? ytPlayerARef.current : ytPlayerBRef.current;
+      if (!currentPlayer) return;
+
+      const duration = currentPlayer.getDuration?.() || 0;
+      const currentTime = currentPlayer.getCurrentTime?.() || 0;
+      if (!Number.isFinite(duration) || !Number.isFinite(currentTime) || duration < 12) return;
+      const remaining = duration - currentTime;
+      if (remaining <= 0 || remaining > 8.5) return;
+
+      const nextReady = nextDeck === 'A' ? ytReadyARef.current : ytReadyBRef.current;
+      const nextQueued = ytQueuedDecksRef.current[nextDeck];
+      if (nextReady) {
+        startAutoDJHandoff(nextDeck);
+      } else if (nextQueued) {
+        ytPendingHandoffDeckRef.current = nextDeck;
+      }
+    };
+
+    const timer = window.setInterval(watchTrackEnd, 350);
+    return () => window.clearInterval(timer);
+  }, [ytAutoDjActive, ytPlayerReadyA, ytPlayerReadyB, crossfader, volA, volB]);
 
   const handleYouTubePlayerState = (deck: 'A' | 'B', state: number) => {
     const isPlaying = state === 1;
@@ -776,6 +872,12 @@ export const DJMixerScreen: React.FC<Props> = ({
     }
 
     if (state !== 0 || !ytAutoDjActiveRef.current) return;
+    if (ytTransitioningFromRef.current === deck) {
+      ytTransitioningFromRef.current = null;
+      if (ytTransitionGuardTimerRef.current !== null) window.clearTimeout(ytTransitionGuardTimerRef.current);
+      ytTransitionGuardTimerRef.current = null;
+      return;
+    }
     const nextDeck: 'A' | 'B' = deck === 'A' ? 'B' : 'A';
     const nextReady = nextDeck === 'A' ? ytReadyARef.current : ytReadyBRef.current;
     const nextQueued = ytQueuedDecksRef.current[nextDeck];
