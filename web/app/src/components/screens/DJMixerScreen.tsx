@@ -158,6 +158,7 @@ interface YouTubePlayerApi {
   setVolume: (volume: number) => void;
   getCurrentTime: () => number;
   getDuration: () => number;
+  getPlayerState: () => number;
   destroy: () => void;
 }
 
@@ -751,8 +752,9 @@ export const DJMixerScreen: React.FC<Props> = ({
 
     const endedDeck: 'A' | 'B' = nextDeck === 'A' ? 'B' : 'A';
     const oldPlayer = endedDeck === 'A' ? ytPlayerARef.current : ytPlayerBRef.current;
-    const oldDuration = oldPlayer?.getDuration?.() || 0;
-    const oldTime = oldPlayer?.getCurrentTime?.() || 0;
+    const oldIsPlaying = oldPlayer?.getPlayerState?.() === 1;
+    const oldDuration = oldIsPlaying ? (oldPlayer?.getDuration?.() || 0) : 0;
+    const oldTime = oldIsPlaying ? (oldPlayer?.getCurrentTime?.() || 0) : 0;
     const secondsRemaining = Math.max(0, oldDuration - oldTime);
     const fadeDurationMs = Math.min(8000, Math.round(secondsRemaining * 1000));
 
