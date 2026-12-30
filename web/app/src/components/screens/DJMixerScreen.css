@@ -331,3 +331,18 @@
 .dj-mixer-themed select:focus-visible {
   outline-color: var(--dj-mixer-primary);
 }
+
+/* Hover layers also use the selected palette, including light themes. */
+.dj-mixer-themed [class*="hover:bg-slate-800"]:hover,
+.dj-mixer-themed [class*="hover:bg-slate-700"]:hover {
+  background-color: var(--dj-mixer-surface-hover) !important;
+}
+.dj-mixer-themed [class*="hover:bg-purple-"]:hover {
+  background-color: color-mix(in srgb, var(--dj-mixer-primary) 32%, var(--dj-mixer-surface)) !important;
+}
+.dj-mixer-themed [class*="hover:bg-amber-"]:hover {
+  background-color: color-mix(in srgb, var(--dj-mixer-secondary) 34%, var(--dj-mixer-surface)) !important;
+}
+.dj-mixer-themed [class*="hover:bg-blue-"]:hover {
+  background-color: color-mix(in srgb, var(--dj-mixer-primary) 30%, var(--dj-mixer-surface)) !important;
+}
