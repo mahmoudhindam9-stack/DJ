@@ -270,7 +270,9 @@ export const DJMixerScreen: React.FC<Props> = ({
   const [activePadBank, setActivePadBank] = useState<'A' | 'B' | 'C' | 'D'>('A');
   const [activeFx, setActiveFx] = useState<DJEffectType>('fx_delay');
   const [fxWet, setFxWet] = useState<number>(0.35);
-  const [masterEqBands, setMasterEqBands] = useState<number[]>([2, 1, 0, 0, 1, 1, 0, 1, 2, 2]);
+  const [masterEqBands, setMasterEqBands] = useState<number[]>(() =>
+    mainAudioEngine.getBands().map((band) => band.currentLevelDb)
+  );
   const [activePadId, setActivePadId] = useState<string | null>(null);
 
   // Mic & Recording
@@ -710,6 +712,23 @@ export const DJMixerScreen: React.FC<Props> = ({
     };
   }, []);
 
+  // Restore the visible FX/EQ settings onto any local tracks already loaded in the decks.
+  useEffect(() => {
+    if (deckAEngine.currentTrack) {
+      deckAEngine.setEffect(activeFx);
+      deckAEngine.setFxAmount(fxWet);
+      deckAEngine.setChannelEq(bassA, midA, highA);
+    }
+    if (deckBEngine.currentTrack) {
+      deckBEngine.setEffect(activeFx);
+      deckBEngine.setFxAmount(fxWet);
+      deckBEngine.setChannelEq(bassB, midB, highB);
+    }
+    // These values intentionally reflect the initial console settings on mount.
+    // Subsequent user changes are applied directly by the FX/EQ controls.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Apply crossfader law to Deck A & Deck B
   useEffect(() => {
     const gainA = crossfader <= 0 ? 1 : Math.max(0, 1 - crossfader);
@@ -729,6 +748,35 @@ export const DJMixerScreen: React.FC<Props> = ({
     onClearExternalLoad?.();
   }, [externalLoadRequest]);
 
+  const updateDeckChannelEq = (
+    deck: 'A' | 'B',
+    band: 'bass' | 'mid' | 'high',
+    value: number
+  ) => {
+    if (deck === 'A') {
+      const next = {
+        bass: band === 'bass' ? value : bassA,
+        mid: band === 'mid' ? value : midA,
+        high: band === 'high' ? value : highA
+      };
+      setBassA(next.bass);
+      setMidA(next.mid);
+      setHighA(next.high);
+      deckAEngine.setChannelEq(next.bass, next.mid, next.high);
+      return;
+    }
+
+    const next = {
+      bass: band === 'bass' ? value : bassB,
+      mid: band === 'mid' ? value : midB,
+      high: band === 'high' ? value : highB
+    };
+    setBassB(next.bass);
+    setMidB(next.mid);
+    setHighB(next.high);
+    deckBEngine.setChannelEq(next.bass, next.mid, next.high);
+  };
+
   const loadToDeck = (deck: 'A' | 'B', item: AudioItem) => {
     onPauseMainPlayer();
     if (deck === 'A') {
@@ -737,6 +785,9 @@ export const DJMixerScreen: React.FC<Props> = ({
       setYtMetaA(null);
       setYtPlayingA(false);
       ytReadyARef.current = false;
+      deckAEngine.setEffect(activeFx);
+      deckAEngine.setFxAmount(fxWet);
+      deckAEngine.setChannelEq(bassA, midA, highA);
       deckAEngine.loadTrack(item);
       setSongA(item);
       setPosAMs(0);
@@ -746,6 +797,9 @@ export const DJMixerScreen: React.FC<Props> = ({
       setYtMetaB(null);
       setYtPlayingB(false);
       ytReadyBRef.current = false;
+      deckBEngine.setEffect(activeFx);
+      deckBEngine.setFxAmount(fxWet);
+      deckBEngine.setChannelEq(bassB, midB, highB);
       deckBEngine.loadTrack(item);
       setSongB(item);
       setPosBMs(0);
@@ -1163,9 +1217,9 @@ export const DJMixerScreen: React.FC<Props> = ({
         {/* Deck A 3-Band EQ + Channel Volume */}
         <div className="grid grid-cols-4 gap-2 bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 shrink-0">
           {[
-            { label: isRtlAr ? 'باص' : 'BASS', val: bassA, set: (v: number) => setBassA(v), unit: 'dB' },
-            { label: isRtlAr ? 'ميد' : 'MID', val: midA, set: (v: number) => setMidA(v), unit: 'dB' },
-            { label: isRtlAr ? 'تريبل' : 'HIGH', val: highA, set: (v: number) => setHighA(v), unit: 'dB' },
+            { label: isRtlAr ? 'باص' : 'BASS', val: bassA, set: (v: number) => updateDeckChannelEq('A', 'bass', v), unit: 'dB' },
+            { label: isRtlAr ? 'ميد' : 'MID', val: midA, set: (v: number) => updateDeckChannelEq('A', 'mid', v), unit: 'dB' },
+            { label: isRtlAr ? 'تريبل' : 'HIGH', val: highA, set: (v: number) => updateDeckChannelEq('A', 'high', v), unit: 'dB' },
             { label: isRtlAr ? 'الصوت' : 'GAIN', val: Math.round(volA * 100), set: (v: number) => setVolA(v / 100), min: 0, max: 100, unit: '%' }
           ].map((ctrl) => (
             <div key={ctrl.label} className="flex flex-col items-center gap-1">
@@ -1584,9 +1638,9 @@ export const DJMixerScreen: React.FC<Props> = ({
         {/* Deck B 3-Band EQ + Channel Volume */}
         <div className="grid grid-cols-4 gap-2 bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 shrink-0">
           {[
-            { label: isRtlAr ? 'باص' : 'BASS', val: bassB, set: (v: number) => setBassB(v), unit: 'dB' },
-            { label: isRtlAr ? 'ميد' : 'MID', val: midB, set: (v: number) => setMidB(v), unit: 'dB' },
-            { label: isRtlAr ? 'تريبل' : 'HIGH', val: highB, set: (v: number) => setHighB(v), unit: 'dB' },
+            { label: isRtlAr ? 'باص' : 'BASS', val: bassB, set: (v: number) => updateDeckChannelEq('B', 'bass', v), unit: 'dB' },
+            { label: isRtlAr ? 'ميد' : 'MID', val: midB, set: (v: number) => updateDeckChannelEq('B', 'mid', v), unit: 'dB' },
+            { label: isRtlAr ? 'تريبل' : 'HIGH', val: highB, set: (v: number) => updateDeckChannelEq('B', 'high', v), unit: 'dB' },
             { label: isRtlAr ? 'الصوت' : 'GAIN', val: Math.round(volB * 100), set: (v: number) => setVolB(v / 100), min: 0, max: 100, unit: '%' }
           ].map((ctrl) => (
             <div key={ctrl.label} className="flex flex-col items-center gap-1">
