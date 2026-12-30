@@ -827,8 +827,9 @@ export const DJMixerScreen: React.FC<Props> = ({
       if (!ytAutoDjActiveRef.current || ytTransitioningFromRef.current) return;
       const currentDeck = ytCurrentAutoDeckRef.current;
       const nextDeck: 'A' | 'B' = currentDeck === 'A' ? 'B' : 'A';
+      const currentIsPlaying = currentDeck === 'A' ? ytPlayingA : ytPlayingB;
       const currentPlayer = currentDeck === 'A' ? ytPlayerARef.current : ytPlayerBRef.current;
-      if (!currentPlayer) return;
+      if (!currentIsPlaying || !currentPlayer) return;
 
       const duration = currentPlayer.getDuration?.() || 0;
       const currentTime = currentPlayer.getCurrentTime?.() || 0;
@@ -847,7 +848,7 @@ export const DJMixerScreen: React.FC<Props> = ({
 
     const timer = window.setInterval(watchTrackEnd, 350);
     return () => window.clearInterval(timer);
-  }, [ytAutoDjActive, ytPlayerReadyA, ytPlayerReadyB, crossfader, volA, volB]);
+  }, [ytAutoDjActive, ytPlayerReadyA, ytPlayerReadyB, ytPlayingA, ytPlayingB, crossfader, volA, volB]);
 
   const handleYouTubePlayerState = (deck: 'A' | 'B', state: number) => {
     const isPlaying = state === 1;
