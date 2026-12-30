@@ -712,6 +712,23 @@ export const DJMixerScreen: React.FC<Props> = ({
     };
   }, []);
 
+  // Restore the visible FX/EQ settings onto any local tracks already loaded in the decks.
+  useEffect(() => {
+    if (deckAEngine.currentTrack) {
+      deckAEngine.setEffect(activeFx);
+      deckAEngine.setFxAmount(fxWet);
+      deckAEngine.setChannelEq(bassA, midA, highA);
+    }
+    if (deckBEngine.currentTrack) {
+      deckBEngine.setEffect(activeFx);
+      deckBEngine.setFxAmount(fxWet);
+      deckBEngine.setChannelEq(bassB, midB, highB);
+    }
+    // These values intentionally reflect the initial console settings on mount.
+    // Subsequent user changes are applied directly by the FX/EQ controls.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Apply crossfader law to Deck A & Deck B
   useEffect(() => {
     const gainA = crossfader <= 0 ? 1 : Math.max(0, 1 - crossfader);
