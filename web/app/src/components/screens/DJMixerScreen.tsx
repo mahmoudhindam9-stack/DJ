@@ -869,26 +869,110 @@ export const DJMixerScreen: React.FC<Props> = ({
 
   const loadToDeck = (deck: 'A' | 'B', item: AudioItem) => {
     onPauseMainPlayer();
+    const linkedVideoId = item.youtubeVideoId || null;
+    const linkedVideo: YouTubeMetadata | null = linkedVideoId ? {
+      videoId: linkedVideoId,
+      url: 'https://www.youtube.com/watch?v=' + linkedVideoId,
+      title: item.youtubeVideoTitle || item.title,
+      authorName: item.youtubeChannel || item.artist,
+      thumbnailUrl: `https://i.ytimg.com/vi/${linkedVideoId}/hqdefault.jpg`,
+      provider: 'YouTube'
+    } : null;
+
     if (deck === 'A') {
-      ytPlayerARef.current?.stopVideo();
-      setYtVideoIdA(null);
-      setYtMetaA(null);
-      setYtPlayingA(false);
+      if (!linkedVideoId) ytPlayerARef.current?.stopVideo();
       ytReadyARef.current = false;
+      deckAEngine.setEffect(activeFx);
+      deckAEngine.setFxAmount(fxWet);
+      deckAEngine.setChannelEq(bassA, midA, highA);
       deckAEngine.loadTrack(item);
       setSongA(item);
       setPosAMs(0);
+      if (linkedVideoId) {
+        setYtMetaA(linkedVideo);
+        setYtVideoIdA(linkedVideoId);
+        setYtPlayRequestA((request) => request + 1);
+        ytPlayerARef.current?.mute();
+        setYtPlayingA(true);
+        setPlayingA(true);
+        void deckAEngine.play();
+        void cloudSyncService.claimWebAudioOutput({
+          isPlaying: true,
+          currentTrack: item,
+          positionMs: 0
+        });
+      } else {
+        setYtVideoIdA(null);
+        setYtMetaA(null);
+        setYtPlayingA(false);
+      }
     } else {
-      ytPlayerBRef.current?.stopVideo();
-      setYtVideoIdB(null);
-      setYtMetaB(null);
-      setYtPlayingB(false);
+      if (!linkedVideoId) ytPlayerBRef.current?.stopVideo();
       ytReadyBRef.current = false;
+      deckBEngine.setEffect(activeFx);
+      deckBEngine.setFxAmount(fxWet);
+      deckBEngine.setChannelEq(bassB, midB, highB);
       deckBEngine.loadTrack(item);
       setSongB(item);
       setPosBMs(0);
+      if (linkedVideoId) {
+        setYtMetaB(linkedVideo);
+        setYtVideoIdB(linkedVideoId);
+        setYtPlayRequestB((request) => request + 1);
+        ytPlayerBRef.current?.mute();
+        setYtPlayingB(true);
+        setPlayingB(true);
+        void deckBEngine.play();
+        void cloudSyncService.claimWebAudioOutput({
+          isPlaying: true,
+          currentTrack: item,
+          positionMs: 0
+        });
+      } else {
+        setYtVideoIdB(null);
+        setYtMetaB(null);
+        setYtPlayingB(false);
+      }
     }
     setPickerDeck(null);
+  };
+
+  const updateDeckChannelEq = (deck: 'A' | 'B', band: 'bass' | 'mid' | 'high', rawValue: number) => {
+    const value = snapRangeToStops(rawValue, -12, 12, 1);
+    if (deck === 'A') {
+      const nextBass = band === 'bass' ? value : bassA;
+      const nextMid = band === 'mid' ? value : midA;
+      const nextHigh = band === 'high' ? value : highA;
+      setBassA(nextBass);
+      setMidA(nextMid);
+      setHighA(nextHigh);
+      deckAEngine.setChannelEq(nextBass, nextMid, nextHigh);
+    } else {
+      const nextBass = band === 'bass' ? value : bassB;
+      const nextMid = band === 'mid' ? value : midB;
+      const nextHigh = band === 'high' ? value : highB;
+      setBassB(nextBass);
+      setMidB(nextMid);
+      setHighB(nextHigh);
+      deckBEngine.setChannelEq(nextBass, nextMid, nextHigh);
+    }
+  };
+
+  const seekDeck = (deck: 'A' | 'B', milliseconds: number) => {
+    const value = Math.max(0, milliseconds);
+    const player = deck === 'A' ? ytPlayerARef.current : ytPlayerBRef.current;
+    const videoId = deck === 'A' ? ytVideoIdARef.current : ytVideoIdBRef.current;
+    const paired = deck === 'A' ? pairedAudioA : pairedAudioB;
+    if (paired) {
+      (deck === 'A' ? deckAEngine : deckBEngine).seekTo(value);
+      player?.seekTo(value / 1000, true);
+    } else if (videoId) {
+      player?.seekTo(value / 1000, true);
+      if (deck === 'A') setPosAMs(value);
+      else setPosBMs(value);
+    } else {
+      (deck === 'A' ? deckAEngine : deckBEngine).seekTo(value);
+    }
   };
 
   const handleLocalFilePick = async (deck: 'A' | 'B', e: React.ChangeEvent<HTMLInputElement>) => {
