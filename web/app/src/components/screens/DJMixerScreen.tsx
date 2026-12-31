@@ -47,6 +47,14 @@ function snapRangeToStops(value: number, min: number, max: number, step = 0.01):
   return value;
 }
 
+// Equal-power DJ crossfader: full A at the left, full B at the right,
+// and a balanced -3 dB contribution from each deck at the center.
+function getCrossfaderGains(position: number): { deckA: number; deckB: number } {
+  const normalized = (Math.max(-1, Math.min(1, Number(position) || 0)) + 1) / 2;
+  const angle = normalized * (Math.PI / 2);
+  return { deckA: Math.cos(angle), deckB: Math.sin(angle) };
+}
+
 function readSavedYouTubeQuality(deck: 'A' | 'B'): string {
   if (typeof window === 'undefined') return 'auto';
   try {
@@ -202,7 +210,7 @@ const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
       const player = new window.YT.Player(hostRef.current, {
         width: '100%',
         height: '210',
-        videoId: videoId || undefined,
+        ...(videoId ? { videoId } : {}),
         playerVars: {
           autoplay: 0,
           controls: 1,
@@ -642,9 +650,9 @@ export const DJMixerScreen: React.FC<Props> = ({
   };
 
   const getYouTubeDeckTargetVolume = (deck: 'A' | 'B') => {
-    const gainA = crossfader <= 0 ? 1 : Math.max(0, 1 - crossfader);
-    const gainB = crossfader >= 0 ? 1 : Math.max(0, 1 + crossfader);
-    return Math.max(0, Math.min(100, Math.round((deck === 'A' ? volA * gainA : volB * gainB) * 100)));
+    const gains = getCrossfaderGains(crossfader);
+    const channelGain = deck === 'A' ? gains.deckA : gains.deckB;
+    return Math.max(0, Math.min(100, Math.round((deck === 'A' ? volA : volB) * channelGain * 100)));
   };
 
   const startAutoDJHandoff = (nextDeck: 'A' | 'B') => {
@@ -845,11 +853,13 @@ export const DJMixerScreen: React.FC<Props> = ({
     const syncDecks = () => {
       const pairedA = Boolean(ytVideoIdARef.current && deckAEngine.currentTrack?.youtubeVideoId === ytVideoIdARef.current);
       const pairedB = Boolean(ytVideoIdBRef.current && deckBEngine.currentTrack?.youtubeVideoId === ytVideoIdBRef.current);
-      if (deckAEngine.lastPlaybackError) {
+      // Direct YouTube playback does not use the Web Audio deck engine.
+      // Ignore stale engine errors while an unpaired YouTube video owns the deck.
+      if (deckAEngine.lastPlaybackError && (!ytVideoIdARef.current || pairedA)) {
         const errorText = `Deck A: ${deckAEngine.lastPlaybackError}`;
         setYtSearchError((current) => current === errorText ? current : errorText);
       }
-      if (deckBEngine.lastPlaybackError) {
+      if (deckBEngine.lastPlaybackError && (!ytVideoIdBRef.current || pairedB)) {
         const errorText = `Deck B: ${deckBEngine.lastPlaybackError}`;
         setYtSearchError((current) => current === errorText ? current : errorText);
       }
@@ -915,10 +925,9 @@ export const DJMixerScreen: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Apply crossfader law to Deck A & Deck B
+  // Apply one equal-power crossfader law to both Web Audio and YouTube decks.
   useEffect(() => {
-    const gainA = crossfader <= 0 ? 1 : Math.max(0, 1 - crossfader);
-    const gainB = crossfader >= 0 ? 1 : Math.max(0, 1 + crossfader);
+    const { deckA: gainA, deckB: gainB } = getCrossfaderGains(crossfader);
     deckAEngine.setDeckVolume(volA);
     deckBEngine.setDeckVolume(volB);
     deckAEngine.setCrossfadeVolume(gainA);
@@ -1172,9 +1181,8 @@ export const DJMixerScreen: React.FC<Props> = ({
         setDeckPlaying(false);
       } else if (player) {
         player.unMute();
-        const gain = deck === 'A'
-          ? (crossfader <= 0 ? 1 : Math.max(0, 1 - crossfader))
-          : (crossfader >= 0 ? 1 : Math.max(0, 1 + crossfader));
+        const gains = getCrossfaderGains(crossfader);
+        const gain = deck === 'A' ? gains.deckA : gains.deckB;
         player.setVolume(Math.round((deck === 'A' ? volA : volB) * gain * 100));
         player.playVideo();
       } else {
@@ -1432,7 +1440,7 @@ export const DJMixerScreen: React.FC<Props> = ({
             onReady={(player) => {
               ytPlayerARef.current = player;
               setYtPlayerReadyA(true);
-              const gain = crossfader <= 0 ? 1 : Math.max(0, 1 - crossfader);
+              const gain = getCrossfaderGains(crossfader).deckA;
               player.setVolume(Math.round(volA * gain * 100));
               if (pairedAudioA) {
                 player.mute();
@@ -1679,6 +1687,7 @@ export const DJMixerScreen: React.FC<Props> = ({
             <span className="text-pink-400">DECK B ►</span>
           </div>
           <input
+            data-testid="dj-crossfader"
             type="range"
             min={-1}
             max={1}
@@ -1871,7 +1880,7 @@ export const DJMixerScreen: React.FC<Props> = ({
             onReady={(player) => {
               ytPlayerBRef.current = player;
               setYtPlayerReadyB(true);
-              const gain = crossfader >= 0 ? 1 : Math.max(0, 1 + crossfader);
+              const gain = getCrossfaderGains(crossfader).deckB;
               player.setVolume(Math.round(volB * gain * 100));
               if (pairedAudioB) {
                 player.mute();
