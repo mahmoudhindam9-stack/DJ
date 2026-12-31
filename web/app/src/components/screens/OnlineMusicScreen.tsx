@@ -17,7 +17,6 @@ import {
   Sparkles,
   Users,
   X,
-  Youtube,
 } from 'lucide-react';
 import {
   AlbumatyHomeData,
@@ -667,7 +666,7 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
               color: source === 'YOUTUBE' ? '#fff' : themeColors.textPrimary,
             }}
           >
-            <Youtube className="w-3.5 h-3.5" />
+            <Music2 className="w-3.5 h-3.5" />
             YouTube
           </button>
         </div>
@@ -954,7 +953,7 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
                       {video.thumbnail ? (
                         <img src={video.thumbnail} alt={video.title} className="w-full h-full object-cover" />
                       ) : (
-                        <Youtube className="w-6 h-6 text-white" />
+                        <Music2 className="w-6 h-6 text-white" />
                       )}
                     </div>
                     <div className="min-w-0 flex-1">
@@ -977,7 +976,7 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
                       style={{ borderColor: themeColors.border, color: themeColors.textSecondary }}
                       title={isArabic ? 'فتح في YouTube' : 'Open in YouTube'}
                     >
-                      <Youtube className="w-3.5 h-3.5" />
+                      <Music2 className="w-3.5 h-3.5" />
                     </a>
                   </div>
                 );
