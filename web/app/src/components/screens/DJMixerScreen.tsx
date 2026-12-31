@@ -1286,15 +1286,29 @@ export const DJMixerScreen: React.FC<Props> = ({
 
         <div className="shrink-0 rounded-xl border border-cyan-500/30 bg-slate-950/90 p-2">
           <YouTubeDeckEmbed deck="A" videoId={ytVideoIdA} playRequest={ytPlayRequestA}
+            mutedVideo={pairedAudioA}
             onReady={(player) => {
               ytPlayerARef.current = player;
               setYtPlayerReadyA(true);
               const gain = crossfader <= 0 ? 1 : Math.max(0, 1 - crossfader);
               player.setVolume(Math.round(volA * gain * 100));
+              if (pairedAudioA) {
+                player.mute();
+                player.playVideo();
+              } else {
+                player.unMute();
+              }
             }}
             onStateChange={(state) => handleYouTubePlayerState('A', state)}
-            onError={(code) => setYtSearchError(isRtlAr ? ('تعذر تشغيل فيديو Deck A (رمز ' + code + ').') : ('Deck A YouTube player error (' + code + ').'))} />
+            onError={(code) => setYtSearchError(getYouTubePlayerErrorMessage(code, isRtlAr))}
+            onAutoplayBlocked={() => setYtSearchError(isRtlAr ? 'المتصفح منع التشغيل التلقائي في Deck A. اضغط زر التشغيل في الديك.' : 'Browser blocked autoplay in Deck A. Press the deck PLAY button.')}
+            onQualityChange={(quality) => rememberYouTubeQuality('A', quality)} />
           {ytMetaA ? <div className="mt-1 truncate text-[10px] font-bold text-cyan-200">{ytMetaA.title} · {ytMetaA.authorName}</div> : <div className="mt-1 text-[10px] text-slate-500">{isRtlAr ? 'اختر نتيجة من البحث لتحميل Deck A.' : 'Choose a search result above to load Deck A.'}</div>}
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-400">
+            <span>{isRtlAr ? 'آخر جودة أبلغ عنها المشغل' : 'Last reported quality'}: {formatYouTubeQuality(ytQualityA)}</span>
+            <span>{isRtlAr ? 'التغيير من ⚙ داخل الفيديو ← الجودة' : 'Change using ⚙ in video → Quality'}</span>
+          </div>
+          {pairedAudioA && <div className="mt-1 text-[10px] text-emerald-300">{isRtlAr ? 'الفيديو ظاهر؛ الصوت يمر عبر مؤثرات Deck A.' : 'Video visible; audio is routed through Deck A DSP.'}</div>}
         </div>
         {/* Deck A Jog Wheel + Pitch/Tempo Fader */}
         <div className="flex items-center justify-around gap-3 py-1 flex-1 min-h-[140px]">
@@ -1706,16 +1720,30 @@ export const DJMixerScreen: React.FC<Props> = ({
         </div>
 
         <div className="shrink-0 rounded-xl border border-pink-500/30 bg-slate-950/90 p-2">
-          <YouTubeDeckEmbed deck="B" videoId={ytVideoIdB} playRequest={0}
+          <YouTubeDeckEmbed deck="B" videoId={ytVideoIdB} playRequest={ytPlayRequestB}
+            mutedVideo={pairedAudioB}
             onReady={(player) => {
               ytPlayerBRef.current = player;
               setYtPlayerReadyB(true);
               const gain = crossfader >= 0 ? 1 : Math.max(0, 1 + crossfader);
               player.setVolume(Math.round(volB * gain * 100));
+              if (pairedAudioB) {
+                player.mute();
+                player.playVideo();
+              } else {
+                player.unMute();
+              }
             }}
             onStateChange={(state) => handleYouTubePlayerState('B', state)}
-            onError={(code) => setYtSearchError(isRtlAr ? ('تعذر تشغيل فيديو Deck B (رمز ' + code + ').') : ('Deck B YouTube player error (' + code + ').'))} />
+            onError={(code) => setYtSearchError(getYouTubePlayerErrorMessage(code, isRtlAr))}
+            onAutoplayBlocked={() => setYtSearchError(isRtlAr ? 'المتصفح منع التشغيل التلقائي في Deck B. اضغط زر التشغيل في الديك.' : 'Browser blocked autoplay in Deck B. Press the deck PLAY button.')}
+            onQualityChange={(quality) => rememberYouTubeQuality('B', quality)} />
           {ytMetaB ? <div className="mt-1 truncate text-[10px] font-bold text-pink-200">{ytMetaB.title} · {ytMetaB.authorName}</div> : <div className="mt-1 text-[10px] text-slate-500">{isRtlAr ? 'اختر نتيجة من البحث لتحميل Deck B.' : 'Choose a search result above to load Deck B.'}</div>}
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-400">
+            <span>{isRtlAr ? 'آخر جودة أبلغ عنها المشغل' : 'Last reported quality'}: {formatYouTubeQuality(ytQualityB)}</span>
+            <span>{isRtlAr ? 'التغيير من ⚙ داخل الفيديو ← الجودة' : 'Change using ⚙ in video → Quality'}</span>
+          </div>
+          {pairedAudioB && <div className="mt-1 text-[10px] text-emerald-300">{isRtlAr ? 'الفيديو ظاهر؛ الصوت يمر عبر مؤثرات Deck B.' : 'Video visible; audio is routed through Deck B DSP.'}</div>}
         </div>
         {/* Deck B Jog Wheel + Pitch/Tempo Fader */}
         <div className="flex items-center justify-around gap-3 py-1 flex-1 min-h-[140px]">
