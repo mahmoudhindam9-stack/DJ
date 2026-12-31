@@ -309,9 +309,157 @@
 .dj-mixer-themed [class*="focus:border-red-"]:focus {
   border-color: var(--dj-mixer-primary) !important;
 }
+/* Large, tactile DJ sliders with clear detents at minimum, midpoint and maximum. */
 .dj-mixer-themed input[type="range"] {
   accent-color: var(--dj-mixer-primary);
+  min-height: 38px;
+  cursor: pointer;
+  touch-action: pan-y;
+  -webkit-tap-highlight-color: transparent;
 }
+
+.dj-mixer-themed input[type="range"]::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 999px;
+  background-color: var(--dj-mixer-surface-hover);
+  background-image: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.9) 0 2px,
+    transparent 2px calc(50% - 1px),
+    rgba(255, 255, 255, 0.9) calc(50% - 1px) calc(50% + 1px),
+    transparent calc(50% + 1px) calc(100% - 2px),
+    rgba(255, 255, 255, 0.9) calc(100% - 2px) 100%
+  );
+  border: 1px solid var(--dj-mixer-border);
+}
+
+.dj-mixer-themed input[type="range"]::-moz-range-track {
+  height: 8px;
+  border-radius: 999px;
+  background-color: var(--dj-mixer-surface-hover);
+  background-image: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.9) 0 2px,
+    transparent 2px calc(50% - 1px),
+    rgba(255, 255, 255, 0.9) calc(50% - 1px) calc(50% + 1px),
+    transparent calc(50% + 1px) calc(100% - 2px),
+    rgba(255, 255, 255, 0.9) calc(100% - 2px) 100%
+  );
+  border: 1px solid var(--dj-mixer-border);
+}
+
+.dj-mixer-themed input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  margin-top: -8px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  background: var(--dj-mixer-primary);
+  box-shadow: 0 1px 7px rgba(0, 0, 0, 0.55);
+}
+
+.dj-mixer-themed input[type="range"]::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  background: var(--dj-mixer-primary);
+  box-shadow: 0 1px 7px rgba(0, 0, 0, 0.55);
+}
+
+.dj-mixer-themed input[type="range"]:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* Tall channel EQ faders: +max at the top, 0 dB at center, minimum at bottom. */
+.dj-mixer-themed input[type="range"].dj-range-vertical {
+  -webkit-appearance: none;
+  appearance: none;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 28px;
+  min-width: 28px;
+  height: 96px;
+  min-height: 96px;
+  padding: 0;
+  margin: 0;
+  touch-action: pan-x;
+}
+
+.dj-mixer-themed input[type="range"].dj-range-vertical::-webkit-slider-runnable-track {
+  width: 8px;
+  height: 100%;
+  margin: 0 auto;
+  border-radius: 999px;
+  background-color: var(--dj-mixer-surface-hover);
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.95) 0 2px,
+    transparent 2px calc(50% - 1px),
+    rgba(255, 255, 255, 0.95) calc(50% - 1px) calc(50% + 1px),
+    transparent calc(50% + 1px) calc(100% - 2px),
+    rgba(255, 255, 255, 0.95) calc(100% - 2px) 100%
+  );
+}
+
+.dj-mixer-themed input[type="range"].dj-range-vertical::-moz-range-track {
+  width: 8px;
+  height: 100%;
+  margin: 0 auto;
+  border-radius: 999px;
+  background-color: var(--dj-mixer-surface-hover);
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.95) 0 2px,
+    transparent 2px calc(50% - 1px),
+    rgba(255, 255, 255, 0.95) calc(50% - 1px) calc(50% + 1px),
+    transparent calc(50% + 1px) calc(100% - 2px),
+    rgba(255, 255, 255, 0.95) calc(100% - 2px) 100%
+  );
+}
+
+.dj-mixer-themed input[type="range"].dj-range-vertical::-webkit-slider-thumb {
+  width: 22px;
+  height: 22px;
+  margin-left: -7px;
+  margin-top: 0;
+}
+
+.dj-mixer-themed input[type="range"].dj-range-vertical::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+}
+
+.dj-mixer-themed input[type="range"].dj-range-master {
+  height: 104px;
+  min-height: 104px;
+}
+
+/* Keep official YouTube video visible in each deck instead of an audio-only-sized player. */
+.dj-youtube-video-frame {
+  aspect-ratio: 16 / 9;
+  min-height: 225px;
+  position: relative;
+  background: #000000;
+}
+
+.dj-youtube-video-frame iframe {
+  width: 100% !important;
+  height: 100% !important;
+  display: block;
+  border: 0;
+}
+
+/* FX and EQ cards get extra breathing room around the larger faders. */
+.dj-mixer-themed [data-testid="dj-deck-a-panel"] .dj-range-vertical,
+.dj-mixer-themed [data-testid="dj-deck-b-panel"] .dj-range-vertical {
+  margin-top: 2px;
+  margin-bottom: 2px;
+}
+
 .dj-mixer-themed input:not([type="range"]),
 .dj-mixer-themed select {
   color: var(--dj-mixer-text) !important;
