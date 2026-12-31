@@ -1030,6 +1030,7 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
                       onClick={() => {
                         setYoutubeAudiusMatches([]);
                         setSelectedYoutubeVideo(video);
+                        void findPlayableYouTubeAudio(video);
                       }}
                       className="px-2.5 py-2 rounded-lg text-white shrink-0 text-[11px] font-bold"
                       style={{ backgroundColor: themeColors.primary }}
