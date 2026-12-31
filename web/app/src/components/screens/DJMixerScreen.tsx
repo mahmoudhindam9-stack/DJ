@@ -446,7 +446,7 @@ export const DJMixerScreen: React.FC<Props> = ({
       youtubeVideoTitle: ytMatchVideo.title,
       youtubeChannel: ytMatchVideo.channel
     };
-    loadToDeck(deck, matchedAudio);
+    loadToDeck(deck, matchedAudio, true);
     setYtSearchError(isRtlAr
       ? `تم تحميل الفيديو وصوته إلى Deck ${deck}. الصوت الآن يمر بمحرك المؤثرات.`
       : `Video and matched audio loaded into Deck ${deck}. Audio is now routed through the DSP effects.`);
@@ -844,6 +844,14 @@ export const DJMixerScreen: React.FC<Props> = ({
     const syncDecks = () => {
       const pairedA = Boolean(ytVideoIdARef.current && deckAEngine.currentTrack?.youtubeVideoId === ytVideoIdARef.current);
       const pairedB = Boolean(ytVideoIdBRef.current && deckBEngine.currentTrack?.youtubeVideoId === ytVideoIdBRef.current);
+      if (deckAEngine.lastPlaybackError) {
+        const errorText = `Deck A: ${deckAEngine.lastPlaybackError}`;
+        setYtSearchError((current) => current === errorText ? current : errorText);
+      }
+      if (deckBEngine.lastPlaybackError) {
+        const errorText = `Deck B: ${deckBEngine.lastPlaybackError}`;
+        setYtSearchError((current) => current === errorText ? current : errorText);
+      }
       if (!ytVideoIdARef.current || pairedA) {
         setSongA(deckAEngine.currentTrack);
         setPlayingA(deckAEngine.isPlaying);
@@ -921,11 +929,12 @@ export const DJMixerScreen: React.FC<Props> = ({
   // Handle external load requests from Library / Online Music
   useEffect(() => {
     if (!externalLoadRequest) return;
-    loadToDeck(externalLoadRequest.deck, externalLoadRequest.song);
+    // Cue the incoming track; the DJ starts it from the deck's PLAY control.
+    loadToDeck(externalLoadRequest.deck, externalLoadRequest.song, false);
     onClearExternalLoad?.();
   }, [externalLoadRequest]);
 
-  const loadToDeck = (deck: 'A' | 'B', item: AudioItem) => {
+  const loadToDeck = (deck: 'A' | 'B', item: AudioItem, playImmediately = false) => {
     onPauseMainPlayer();
     const linkedVideoId = item.youtubeVideoId || null;
     const linkedVideo: YouTubeMetadata | null = linkedVideoId ? {
@@ -940,6 +949,7 @@ export const DJMixerScreen: React.FC<Props> = ({
     if (deck === 'A') {
       if (!linkedVideoId) ytPlayerARef.current?.stopVideo();
       ytReadyARef.current = false;
+      deckAEngine.pause();
       deckAEngine.setEffect(activeFx);
       deckAEngine.setFxAmount(fxWet);
       deckAEngine.setChannelEq(bassA, midA, highA);
@@ -967,6 +977,7 @@ export const DJMixerScreen: React.FC<Props> = ({
     } else {
       if (!linkedVideoId) ytPlayerBRef.current?.stopVideo();
       ytReadyBRef.current = false;
+      deckBEngine.pause();
       deckBEngine.setEffect(activeFx);
       deckBEngine.setFxAmount(fxWet);
       deckBEngine.setChannelEq(bassB, midB, highB);
@@ -1118,12 +1129,19 @@ export const DJMixerScreen: React.FC<Props> = ({
       engine.pause();
       setDeckPlaying(false);
     } else {
-      void engine.play();
-      setDeckPlaying(true);
-      void cloudSyncService.claimWebAudioOutput({
-        isPlaying: true,
-        currentTrack: engine.currentTrack || tracks[Math.min(deck === 'A' ? 0 : 1, tracks.length - 1)] || null,
-        positionMs: engine.currentTimeMs
+      void engine.play().then((started) => {
+        setDeckPlaying(started);
+        if (!started) {
+          setYtSearchError(isRtlAr
+            ? `تعذر تشغيل الصوت في Deck ${deck}. تحقق من رابط البث أو جرّب نسخة صوتية أخرى.`
+            : `Deck ${deck} could not start the audio stream. Check the stream URL or try another audio version.`);
+          return;
+        }
+        void cloudSyncService.claimWebAudioOutput({
+          isPlaying: true,
+          currentTrack: engine.currentTrack,
+          positionMs: engine.currentTimeMs
+        });
       });
     }
   };
@@ -1188,23 +1206,23 @@ export const DJMixerScreen: React.FC<Props> = ({
         onChange={(e) => void handleLocalFilePick('B', e)}
       />
 
-      <section data-testid="youtube-dj-console" className="lg:col-span-12 rounded-2xl border border-red-500/25 bg-slate-900/95 p-3 shadow-lg">
-        <div className="flex flex-col xl:flex-row gap-2">
-          <div className="flex flex-1 min-w-0 gap-2">
+      <section data-testid="youtube-dj-console" className="lg:col-span-12 min-w-0 rounded-xl border border-red-500/25 bg-slate-900/95 px-2 py-1.5 shadow-sm">
+        <div className="flex flex-row items-center gap-2 flex-wrap">
+          <div className="flex flex-1 min-w-[220px] gap-1.5">
             <input type="text" value={ytQuery} maxLength={160}
               onChange={(event) => setYtQuery(event.target.value)}
               onKeyDown={(event) => { if (event.key === 'Enter') void searchYouTube(); }}
-              placeholder={isRtlAr ? 'ابحث باسم الأغنية أو الصق رابط YouTube...' : 'Search a song or paste a YouTube link...'}
-              className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-red-400"
+              placeholder={isRtlAr ? 'ابحث عن أغنية أو الصق رابط YouTube...' : 'Search a song or paste a YouTube link...'}
+              className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-red-400"
               aria-label={isRtlAr ? 'بحث يوتيوب' : 'YouTube search'} />
             <button type="button" onClick={() => void searchYouTube()} disabled={ytSearchLoading || !ytQuery.trim()}
-              className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-extrabold whitespace-nowrap">
-              {ytSearchLoading ? (isRtlAr ? 'بحث...' : 'Searching...') : (isRtlAr ? 'بحث يوتيوب' : 'Search YouTube')}
+              className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-[11px] font-extrabold whitespace-nowrap">
+              {ytSearchLoading ? (isRtlAr ? 'بحث...' : 'Searching...') : (isRtlAr ? 'بحث' : 'Search')}
             </button>
           </div>
-          <div className="flex gap-2">
+          <div className="flex items-center gap-1.5 shrink-0">
             <select value={ytAutomationMode} onChange={(event) => setYtAutomationMode(event.target.value as typeof ytAutomationMode)}
-              className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-xs text-white">
+              className="w-[185px] max-w-[42vw] bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-white">
               <option value="manual">{isRtlAr ? 'يدوي: اختر الديك' : 'Manual: choose deck'}</option>
               <option value="auto-a">{isRtlAr ? 'تعيين تلقائي للديك A' : 'Auto assign Deck A'}</option>
               <option value="auto-b">{isRtlAr ? 'تعيين تلقائي للديك B' : 'Auto assign Deck B'}</option>
@@ -1214,16 +1232,16 @@ export const DJMixerScreen: React.FC<Props> = ({
             </select>
             {(ytAutomationMode === 'manual' || ytAutomationMode === 'mix-both') && (
               <select value={ytTargetDeck} onChange={(event) => setYtTargetDeck(event.target.value as 'A' | 'B')}
-                className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-xs text-white">
+                className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-white">
                 <option value="A">Deck A</option><option value="B">Deck B</option>
               </select>
             )}
           </div>
         </div>
         {ytResults.length > 0 && (
-          <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2 max-h-52 overflow-y-auto pr-1">
+          <div className="mt-2 flex gap-2 overflow-x-auto overflow-y-hidden pb-1 max-w-full">
             {ytResults.map((item) => (
-              <div key={item.id} className="min-w-0 flex gap-2 rounded-xl bg-slate-950 border border-slate-800 p-2">
+              <div key={item.id} className="min-w-[270px] max-w-[320px] shrink-0 flex gap-2 rounded-lg bg-slate-950 border border-slate-800 p-1.5">
                 {item.thumbnail ? <img src={item.thumbnail} alt="" className="w-16 h-12 rounded object-cover shrink-0" loading="lazy" /> : null}
                 <div className="min-w-0 flex-1">
                   <div className="text-[11px] font-bold text-white leading-snug line-clamp-2">{item.title}</div>
@@ -1247,7 +1265,7 @@ export const DJMixerScreen: React.FC<Props> = ({
           </div>
         )}
         {ytSearchError && (
-          <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-xs text-amber-200" role="status">
+          <div className="mt-1.5 rounded-lg border border-amber-500/30 bg-amber-950/20 px-2 py-1.5 text-[11px] text-amber-200" role="status">
             {ytSearchError}
           </div>
         )}
