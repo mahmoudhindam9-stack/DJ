@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { AudioItem, SamplePad, ThemeColors } from '../../types';
+import { AudioItem, AudiusTrack, SamplePad, ThemeColors } from '../../types';
 import { deckAEngine, deckBEngine, DJEffectType } from '../../audio/DJDeckEngine';
 import { samplerEngine } from '../../audio/SamplerEngine';
 import { micEngine } from '../../audio/MicEngine';
@@ -19,6 +19,7 @@ import {
   FolderOpen
 } from 'lucide-react';
 import { cloudSyncService } from '../../services/CloudSyncService';
+import { onlineMusicService } from '../../services/OnlineMusicService';
 import { THEMES } from '../../utils/theme';
 import './DJMixerScreen.css';
 
@@ -37,7 +38,51 @@ interface Props {
 const toArabicDigits = (value: number | string): string =>
   String(value).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[Number(d)]);
 
+function snapRangeToStops(value: number, min: number, max: number, step = 0.01): number {
+  const midpoint = (min + max) / 2;
+  const tolerance = Math.max(step * 0.6, (max - min) * 0.02);
+  if (Math.abs(value - min) <= tolerance) return min;
+  if (Math.abs(value - midpoint) <= tolerance) return midpoint;
+  if (Math.abs(value - max) <= tolerance) return max;
+  return value;
+}
 
+function readSavedYouTubeQuality(deck: 'A' | 'B'): string {
+  if (typeof window === 'undefined') return 'auto';
+  try {
+    return window.localStorage.getItem(`dj-youtube-last-quality-${deck}`) || 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function formatYouTubeQuality(quality: string): string {
+  const value = String(quality || 'auto').toLowerCase();
+  const labels: Record<string, string> = {
+    auto: 'Auto',
+    small: '240p',
+    medium: '360p',
+    large: '480p',
+    hd720: '720p',
+    hd1080: '1080p',
+    highres: 'High Res'
+  };
+  return labels[value] || value.toUpperCase();
+}
+
+function getYouTubePlayerErrorMessage(code: number, isArabic: boolean): string {
+  const messages: Record<number, [string, string]> = {
+    2: ['رابط الفيديو غير صالح.', 'The YouTube video ID is invalid.'],
+    5: ['تعذر تشغيل الفيديو في مشغل HTML5.', 'The video could not be played by the HTML5 player.'],
+    100: ['الفيديو محذوف أو خاص أو غير متاح.', 'The video is deleted, private, or unavailable.'],
+    101: ['صاحب الفيديو منع تشغيله داخل التطبيقات الخارجية.', 'The video owner does not allow embedded playback.'],
+    150: ['صاحب الفيديو منع تشغيله داخل التطبيقات الخارجية.', 'The video owner does not allow embedded playback.'],
+    153: ['YouTube رفض المشغل بسبب غياب بيانات تعريف الصفحة.', 'YouTube rejected the player because the page referrer is missing.'],
+    [-1]: ['تعذر تحميل مشغل YouTube. تحقق من الاتصال أو مانع الإعلانات.', 'The YouTube player failed to load. Check the connection or ad blocker.']
+  };
+  const entry = messages[code];
+  return entry ? entry[isArabic ? 0 : 1] : (isArabic ? `خطأ YouTube رقم ${code}.` : `YouTube player error ${code}.`);
+}
 
 interface YouTubeMetadata {
   videoId: string;
@@ -65,6 +110,9 @@ interface YouTubePlayerApi {
   loadVideoById: (videoId: string) => void;
   cueVideoById: (videoId: string) => void;
   setVolume: (volume: number) => void;
+  mute: () => void;
+  unMute: () => void;
+  seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
   getCurrentTime: () => number;
   getDuration: () => number;
   getPlayerState: () => number;
@@ -118,10 +166,14 @@ interface YouTubeDeckEmbedProps {
   onReady: (player: YouTubePlayerApi) => void;
   onStateChange: (state: number) => void;
   onError: (code: number) => void;
+  mutedVideo?: boolean;
+  onAutoplayBlocked: () => void;
+  onQualityChange: (quality: string) => void;
 }
 
 const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
-  deck, videoId, playRequest, onReady, onStateChange, onError
+  deck, videoId, playRequest, onReady, onStateChange, onError, mutedVideo = false,
+  onAutoplayBlocked, onQualityChange
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YouTubePlayerApi | null>(null);
@@ -133,9 +185,15 @@ const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
   const onReadyRef = useRef(onReady);
   const onStateRef = useRef(onStateChange);
   const onErrorRef = useRef(onError);
+  const onAutoplayBlockedRef = useRef(onAutoplayBlocked);
+  const onQualityRef = useRef(onQualityChange);
+  const mutedVideoRef = useRef(mutedVideo);
+  mutedVideoRef.current = mutedVideo;
   onReadyRef.current = onReady;
   onStateRef.current = onStateChange;
   onErrorRef.current = onError;
+  onAutoplayBlockedRef.current = onAutoplayBlocked;
+  onQualityRef.current = onQualityChange;
 
   useEffect(() => {
     let disposed = false;
@@ -145,10 +203,20 @@ const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
         width: '100%',
         height: '210',
         videoId: videoId || undefined,
-        playerVars: { autoplay: 0, controls: 1, rel: 0, playsinline: 1, origin: window.location.origin },
+        playerVars: {
+          autoplay: 0,
+          controls: 1,
+          rel: 0,
+          playsinline: 1,
+          enablejsapi: 1,
+          fs: 1,
+          origin: window.location.origin
+        },
         events: {
           onReady: (event: any) => {
             playerRef.current = event.target as YouTubePlayerApi;
+            if (mutedVideoRef.current) playerRef.current.mute();
+            else playerRef.current.unMute();
             onReadyRef.current(playerRef.current);
             const latestVideoId = latestVideoIdRef.current;
             const latestPlayRequest = latestPlayRequestRef.current;
@@ -160,7 +228,9 @@ const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
             }
           },
           onStateChange: (event: any) => onStateRef.current(Number(event.data)),
-          onError: (event: any) => onErrorRef.current(Number(event.data))
+          onError: (event: any) => onErrorRef.current(Number(event.data)),
+          onAutoplayBlocked: () => onAutoplayBlockedRef.current(),
+          onPlaybackQualityChange: (event: any) => onQualityRef.current(String(event.data || 'auto'))
         }
       });
       playerRef.current = player as YouTubePlayerApi;
@@ -178,6 +248,13 @@ const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
 
   useEffect(() => {
     const player = playerRef.current;
+    if (!player) return;
+    if (mutedVideo) player.mute();
+    else player.unMute();
+  }, [mutedVideo]);
+
+  useEffect(() => {
+    const player = playerRef.current;
     if (!player || !videoId) return;
     if (playRequest !== lastPlayRequestRef.current) {
       lastPlayRequestRef.current = playRequest;
@@ -188,8 +265,8 @@ const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
   }, [videoId, playRequest]);
 
   return (
-    <div className="w-full overflow-hidden rounded-lg bg-black" style={{ minHeight: 210 }}>
-      <div ref={hostRef} id={`dj-youtube-player-${deck.toLowerCase()}`} className="w-full min-h-[210px]" />
+    <div className="dj-youtube-video-frame w-full overflow-hidden rounded-lg bg-black">
+      <div ref={hostRef} id={`dj-youtube-player-${deck.toLowerCase()}`} className="w-full h-full" />
     </div>
   );
 };
