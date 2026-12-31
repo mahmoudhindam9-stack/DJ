@@ -383,6 +383,9 @@ export const DJMixerScreen: React.FC<Props> = ({
   ytVideoIdARef.current = ytVideoIdA;
   ytVideoIdBRef.current = ytVideoIdB;
   ytQueueRef.current = ytQueue;
+  const hasLocalDeckAudio =
+    (!ytVideoIdA && Boolean(deckAEngine.currentTrack)) ||
+    (!ytVideoIdB && Boolean(deckBEngine.currentTrack));
 
   const rememberYouTubeQuality = (deck: 'A' | 'B', quality: string) => {
     const nextQuality = quality || 'auto';
@@ -1488,10 +1491,12 @@ export const DJMixerScreen: React.FC<Props> = ({
                   key={fx.id}
                   onClick={() => {
                     setActiveFx(fx.id);
-                    deckAEngine.setEffect(fx.id);
-                    deckBEngine.setEffect(fx.id);
+                    if (!ytVideoIdA) deckAEngine.setEffect(fx.id);
+                    if (!ytVideoIdB) deckBEngine.setEffect(fx.id);
                   }}
-                  className={`px-2 py-1 rounded-md text-[10px] font-extrabold transition ${
+                  disabled={!hasLocalDeckAudio}
+                  title={!hasLocalDeckAudio ? (isRtlAr ? 'المؤثرات تعمل مع الملفات الصوتية المحلية فقط' : 'FX processing is available for local audio tracks only') : fx.label}
+                  className={`px-2 py-1 rounded-md text-[10px] font-extrabold transition disabled:opacity-35 disabled:cursor-not-allowed ${
                     activeFx === fx.id
                       ? 'bg-purple-600 text-white shadow-sm'
                       : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
@@ -1550,13 +1555,14 @@ export const DJMixerScreen: React.FC<Props> = ({
               max={1}
               step={0.05}
               value={fxWet}
+              disabled={!hasLocalDeckAudio}
               onChange={(e) => {
                 const amt = snapRangeToStops(Number(e.target.value), 0, 1, 0.05);
                 setFxWet(amt);
-                deckAEngine.setFxAmount(amt);
-                deckBEngine.setFxAmount(amt);
+                if (!ytVideoIdA) deckAEngine.setFxAmount(amt);
+                if (!ytVideoIdB) deckBEngine.setFxAmount(amt);
               }}
-              className="flex-1 accent-purple-400 h-2 cursor-pointer"
+              className="flex-1 accent-purple-400 h-2 cursor-pointer disabled:opacity-35"
             />
             <span className="text-[11px] font-mono font-bold text-purple-300 w-9 text-right">
               {Math.round(fxWet * 100)}%
