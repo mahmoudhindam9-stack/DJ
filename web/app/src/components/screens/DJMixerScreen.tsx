@@ -48,6 +48,7 @@ function snapRangeToStops(value: number, min: number, max: number, step = 0.01):
 
 function readSavedYouTubeQuality(deck: 'A' | 'B'): string {
   try {
+    if (typeof window === 'undefined') return 'auto';
     return window.localStorage.getItem(`dj-youtube-last-quality-${deck}`) || 'auto';
   } catch {
     return 'auto';
@@ -210,6 +211,7 @@ const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
             const latestPlayRequest = latestPlayRequestRef.current;
             if (latestVideoId && latestPlayRequest > lastPlayRequestRef.current) {
               lastPlayRequestRef.current = latestPlayRequest;
+              playerRef.current.unMute();
               playerRef.current.loadVideoById(latestVideoId);
             } else if (latestVideoId) {
               playerRef.current.cueVideoById(latestVideoId);
@@ -239,6 +241,7 @@ const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
     if (!player || !videoId) return;
     if (playRequest !== lastPlayRequestRef.current) {
       lastPlayRequestRef.current = playRequest;
+      player.unMute();
       player.loadVideoById(videoId);
     } else {
       player.cueVideoById(videoId);
@@ -410,6 +413,8 @@ export const DJMixerScreen: React.FC<Props> = ({
       setYtPlayingA(false);
       setYtMetaA(metadata);
       setYtVideoIdA(item.id);
+      ytPlayerARef.current?.unMute();
+      ytPlayerARef.current?.setVolume(getYouTubeDeckTargetVolume('A'));
       if (playImmediately) setYtPlayRequestA((request) => request + 1);
     } else {
       ytReadyBRef.current = false;
@@ -419,6 +424,8 @@ export const DJMixerScreen: React.FC<Props> = ({
       setYtPlayingB(false);
       setYtMetaB(metadata);
       setYtVideoIdB(item.id);
+      ytPlayerBRef.current?.unMute();
+      ytPlayerBRef.current?.setVolume(getYouTubeDeckTargetVolume('B'));
       if (playImmediately) setYtPlayRequestB((request) => request + 1);
     }
   };
