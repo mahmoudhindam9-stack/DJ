@@ -751,8 +751,26 @@ export const App: React.FC = () => {
   // video/audio metadata is preserved instead of loading only the raw audio engine.
   const queueTrackForDeck = (deck: 'A' | 'B', song: AudioItem) => {
     const id = String(++externalDeckLoadRequestSequenceRef.current);
+    const engine = deck === 'A' ? deckAEngine : deckBEngine;
+
+    // Preserve the browser's user-activation window: load and start the media
+    // element synchronously from the actual Send-to-Deck click.
+    mainAudioEngine.pause();
+    engine.pause();
+    engine.loadTrack(song);
+    const startPromise = engine.play();
+
     setExternalDeckLoadRequest({ song, deck, id });
     setActiveTab('DJ_MIXER');
+
+    void startPromise.then((started) => {
+      if (!started) return;
+      void cloudSyncService.claimWebAudioOutput({
+        isPlaying: true,
+        currentTrack: song,
+        positionMs: engine.currentTimeMs
+      });
+    });
   };
 
   const handleSendToDeckA = (song: AudioItem) => queueTrackForDeck('A', song);

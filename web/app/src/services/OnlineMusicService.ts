@@ -210,13 +210,28 @@ class OnlineMusicService {
 
   convertAudiusToAudioItem(track: AudiusTrack): AudioItem {
     const sourceUrl = track.streamUrl || '';
+    const preferredStream = sourceUrl ? this.getAudiusStreamEndpoint(sourceUrl) : '';
+    let fallbackUris: string[] | undefined;
+
+    if (sourceUrl) {
+      const alternateNode = sourceUrl.includes('discoveryprovider.audius.co')
+        ? 'https://api.audius.co/v1'
+        : 'https://discoveryprovider.audius.co/v1';
+      const alternateStream = `${alternateNode}/tracks/${encodeURIComponent(track.id)}/stream?app_name=DJDesktop`;
+      fallbackUris = [
+        this.getAudiusStreamEndpoint(alternateStream),
+        sourceUrl
+      ];
+    }
+
     return {
       id: `audius_${track.id}`,
       title: track.title,
       artist: track.artist,
       album: track.album || 'Audius',
       duration: track.duration || 0,
-      uri: sourceUrl ? this.getAudiusStreamEndpoint(sourceUrl) : '',
+      uri: preferredStream,
+      fallbackUris,
       coverUri: track.artworkUrl,
       addedDate: Date.now(),
       onlineSource: 'AUDIUS',
