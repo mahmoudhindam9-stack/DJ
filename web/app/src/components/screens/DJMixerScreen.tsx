@@ -1473,9 +1473,9 @@ export const DJMixerScreen: React.FC<Props> = ({
         {/* Deck A 3-Band EQ + Channel Volume */}
         <div className="grid grid-cols-4 gap-2 bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 shrink-0">
           {[
-            { label: isRtlAr ? 'باص' : 'BASS', val: bassA, set: (v: number) => setBassA(v), unit: 'dB' },
-            { label: isRtlAr ? 'ميد' : 'MID', val: midA, set: (v: number) => setMidA(v), unit: 'dB' },
-            { label: isRtlAr ? 'تريبل' : 'HIGH', val: highA, set: (v: number) => setHighA(v), unit: 'dB' },
+            { label: isRtlAr ? 'باص' : 'BASS', val: bassA, set: (v: number) => updateDeckChannelEq('A', 'bass', v), unit: 'dB', disabled: !deckAHasDspAudio },
+            { label: isRtlAr ? 'ميد' : 'MID', val: midA, set: (v: number) => updateDeckChannelEq('A', 'mid', v), unit: 'dB', disabled: !deckAHasDspAudio },
+            { label: isRtlAr ? 'تريبل' : 'HIGH', val: highA, set: (v: number) => updateDeckChannelEq('A', 'high', v), unit: 'dB', disabled: !deckAHasDspAudio },
             { label: isRtlAr ? 'الصوت' : 'GAIN', val: Math.round(volA * 100), set: (v: number) => setVolA(v / 100), min: 0, max: 100, unit: '%' }
           ].map((ctrl) => (
             <div key={ctrl.label} className="flex flex-col items-center gap-1">
@@ -1908,9 +1908,9 @@ export const DJMixerScreen: React.FC<Props> = ({
         {/* Deck B 3-Band EQ + Channel Volume */}
         <div className="grid grid-cols-4 gap-2 bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 shrink-0">
           {[
-            { label: isRtlAr ? 'باص' : 'BASS', val: bassB, set: (v: number) => setBassB(v), unit: 'dB' },
-            { label: isRtlAr ? 'ميد' : 'MID', val: midB, set: (v: number) => setMidB(v), unit: 'dB' },
-            { label: isRtlAr ? 'تريبل' : 'HIGH', val: highB, set: (v: number) => setHighB(v), unit: 'dB' },
+            { label: isRtlAr ? 'باص' : 'BASS', val: bassB, set: (v: number) => updateDeckChannelEq('B', 'bass', v), unit: 'dB', disabled: !deckBHasDspAudio },
+            { label: isRtlAr ? 'ميد' : 'MID', val: midB, set: (v: number) => updateDeckChannelEq('B', 'mid', v), unit: 'dB', disabled: !deckBHasDspAudio },
+            { label: isRtlAr ? 'تريبل' : 'HIGH', val: highB, set: (v: number) => updateDeckChannelEq('B', 'high', v), unit: 'dB', disabled: !deckBHasDspAudio },
             { label: isRtlAr ? 'الصوت' : 'GAIN', val: Math.round(volB * 100), set: (v: number) => setVolB(v / 100), min: 0, max: 100, unit: '%' }
           ].map((ctrl) => (
             <div key={ctrl.label} className="flex flex-col items-center gap-1">
