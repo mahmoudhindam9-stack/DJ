@@ -46,6 +46,8 @@ export class DJDeckEngine {
   private crossfadeGain: GainNode | null = null;
   private filterNode: BiquadFilterNode | null = null;
   private voiceFormantFilter: BiquadFilterNode | null = null;
+  private channelEqFilters: BiquadFilterNode[] = [];
+  private channelEqValues: [number, number, number] = [0, 0, 0];
   private robotOscillator: OscillatorNode | null = null;
   private robotGain: GainNode | null = null;
   private robotModulatorGain: GainNode | null = null;
@@ -208,6 +210,25 @@ export class DJDeckEngine {
     this.voiceFormantFilter.frequency.value = 1000;
     this.voiceFormantFilter.Q.value = 1;
 
+    // Per-deck BASS / MID / HIGH EQ. These controls must process the actual
+    // media-element signal, not only update their displayed React state.
+    const bassEq = ctx.createBiquadFilter();
+    bassEq.type = 'lowshelf';
+    bassEq.frequency.value = 120;
+    bassEq.gain.value = this.channelEqValues[0];
+
+    const midEq = ctx.createBiquadFilter();
+    midEq.type = 'peaking';
+    midEq.frequency.value = 1000;
+    midEq.Q.value = 0.9;
+    midEq.gain.value = this.channelEqValues[1];
+
+    const highEq = ctx.createBiquadFilter();
+    highEq.type = 'highshelf';
+    highEq.frequency.value = 8000;
+    highEq.gain.value = this.channelEqValues[2];
+    this.channelEqFilters = [bassEq, midEq, highEq];
+
     this.waveshaperNode = ctx.createWaveShaper();
     this.waveshaperNode.curve = this.makeDistortionCurve(0);
     this.waveshaperNode.oversample = '4x';
@@ -296,7 +317,10 @@ export class DJDeckEngine {
     this.sourceNode.connect(this.robotModulatorGain);
     this.robotModulatorGain.connect(this.filterNode);
     this.filterNode.connect(this.voiceFormantFilter);
-    this.voiceFormantFilter.connect(this.waveshaperNode);
+    this.voiceFormantFilter.connect(this.channelEqFilters[0]);
+    this.channelEqFilters[0].connect(this.channelEqFilters[1]);
+    this.channelEqFilters[1].connect(this.channelEqFilters[2]);
+    this.channelEqFilters[2].connect(this.waveshaperNode);
     this.waveshaperNode.connect(this.compressorNode);
     this.compressorNode.connect(this.deckGain);
     this.compressorNode.connect(this.fxSendGain);
@@ -609,6 +633,19 @@ export class DJDeckEngine {
     if (this.deckGain && this.ctx) {
       this.deckGain.gain.setTargetAtTime(this.scratchActive ? this.volume * 0.32 : this.volume, this.ctx.currentTime, 0.015);
     }
+    this.notify();
+  }
+
+  setChannelEq(bassDb: number, midDb: number, highDb: number): void {
+    this.channelEqValues = [
+      clamp(bassDb, -12, 12),
+      clamp(midDb, -12, 12),
+      clamp(highDb, -12, 12)
+    ];
+    const context = this.ensureContext();
+    this.channelEqFilters.forEach((filter, index) => {
+      filter.gain.setTargetAtTime(this.channelEqValues[index], context.currentTime, 0.025);
+    });
     this.notify();
   }
 
