@@ -406,14 +406,11 @@ export class DJDeckEngine {
       // Start the media element synchronously from the user's PLAY gesture,
       // then finish resuming the Web Audio graph before reporting success.
       const mediaPlayPromise = this.audioElement.play();
-      if (context.state === 'suspended') {
-        await context.resume();
-      }
+      const resumePromise = context.state === 'suspended' ? context.resume() : Promise.resolve();
+      await Promise.all([mediaPlayPromise, resumePromise]);
       if (context.state !== 'running') {
         throw new Error(`The audio engine is ${context.state}.`);
       }
-
-      await mediaPlayPromise;
       return !this.audioElement.paused;
     } catch (error) {
       this.isPlaying = false;
