@@ -284,7 +284,7 @@ export const DJMixerScreen: React.FC<Props> = ({
   const [ytQuery, setYtQuery] = useState('');
   const [ytResults, setYtResults] = useState<YouTubeSearchItem[]>([]);
   const [ytSearchLoading, setYtSearchLoading] = useState(false);
-  const [, setYtSearchError] = useState('');
+  const [ytSearchError, setYtSearchError] = useState('');
   const [ytAutomationMode, setYtAutomationMode] = useState<'manual' | 'auto-a' | 'auto-b' | 'fill-both' | 'auto-dj' | 'mix-both'>('manual');
   const [ytTargetDeck, setYtTargetDeck] = useState<'A' | 'B'>('A');
   const [ytFillNextDeck, setYtFillNextDeck] = useState<'A' | 'B'>('A');
@@ -378,7 +378,11 @@ export const DJMixerScreen: React.FC<Props> = ({
 
   const searchYouTube = async () => {
     const query = ytQuery.trim();
-    if (!query) return;
+    if (!query) {
+      setYtSearchError(isRtlAr ? 'اكتب اسم الأغنية أو الصق رابط YouTube أولاً.' : 'Enter a song name or paste a YouTube link first.');
+      return;
+    }
+
     setYtSearchLoading(true);
     setYtSearchError('');
     setYtResults([]);
@@ -386,7 +390,9 @@ export const DJMixerScreen: React.FC<Props> = ({
     try {
       let items: YouTubeSearchItem[] = [];
       if (directVideoId) {
-        const response = await fetch('/api/youtube/resolve?id=' + encodeURIComponent(directVideoId), { headers: { Accept: 'application/json' } });
+        const response = await fetch('/api/youtube/resolve?id=' + encodeURIComponent(directVideoId), {
+          headers: { Accept: 'application/json' }
+        });
         const payload = await response.json().catch(() => null) as {
           ok?: boolean; error?: string; item?: YouTubeSearchItem;
         } | null;
@@ -395,29 +401,51 @@ export const DJMixerScreen: React.FC<Props> = ({
         }
         items = [payload.item];
       } else {
-        const response = await fetch('/api/youtube/search?q=' + encodeURIComponent(query.slice(0, 120)), { headers: { Accept: 'application/json' } });
+        const response = await fetch('/api/youtube/search?q=' + encodeURIComponent(query.slice(0, 120)), {
+          headers: { Accept: 'application/json' }
+        });
         const payload = await response.json().catch(() => null) as {
           ok?: boolean; error?: string; items?: YouTubeSearchItem[];
         } | null;
         if (!response.ok || !payload?.ok) {
           throw new Error(payload?.error || ('YouTube search failed (HTTP ' + response.status + ').'));
         }
-        items = payload.items || [];
+        items = Array.isArray(payload.items) ? payload.items : [];
       }
+
       setYtResults(items);
       if (items.length === 0) {
-        setYtSearchError(isRtlAr ? 'لم يتم العثور على فيديوهات قابلة للتشغيل.' : 'No embeddable YouTube videos were found.');
+        setYtSearchError(isRtlAr ? 'اكتمل البحث، لكن لم يتم العثور على فيديوهات قابلة للتشغيل.' : 'Search completed, but no embeddable YouTube videos were found.');
+      } else {
+        setYtSearchError(isRtlAr
+          ? `تم العثور على ${items.length} نتيجة. اختر تحميلها إلى Deck A أو Deck B.`
+          : `Found ${items.length} result(s). Choose Load A or Load B.`);
       }
     } catch (error) {
       const rawMessage = error instanceof Error ? error.message : 'YouTube search failed.';
       const missingApiKey = !directVideoId && /YOUTUBE_API_KEY|not configured/i.test(rawMessage);
-      setYtSearchError(missingApiKey
-        ? (isRtlAr
-          ? 'البحث باسم الأغنية يحتاج تفعيل مفتاح YouTube في Vercel. يمكنك فتح نتائج YouTube ولصق رابط الفيديو هنا مؤقتًا.'
-          : 'Song-name search needs the YouTube API key in Vercel. Open YouTube results and paste a video link here for now.')
-        : rawMessage);
-      if (missingApiKey) {
-        }
+
+      if (directVideoId) {
+        // Preserve a valid pasted link as a selectable deck result when
+        // YouTube metadata services are temporarily unavailable.
+        setYtResults([{
+          id: directVideoId,
+          title: isRtlAr ? 'فيديو YouTube — تعذر جلب العنوان' : 'YouTube video — title unavailable',
+          channel: isRtlAr ? 'يمكن تشغيل الرابط مباشرة' : 'Direct video link',
+          thumbnail: `https://i.ytimg.com/vi/${directVideoId}/hqdefault.jpg`,
+          publishedAt: '',
+          duration: ''
+        }]);
+        setYtSearchError(isRtlAr
+          ? 'تعذر جلب معلومات الفيديو من YouTube، لكن تم تجهيز الرابط. جرّب Load A أو Load B.'
+          : 'YouTube metadata could not be retrieved, but the video link is ready. Try Load A or Load B.');
+      } else {
+        setYtSearchError(missingApiKey
+          ? (isRtlAr
+            ? 'البحث باسم الأغنية يحتاج تفعيل مفتاح YouTube Data API في بيئة Vercel.'
+            : 'Song-name search requires a valid YouTube Data API key in Vercel.')
+          : rawMessage);
+      }
     } finally {
       setYtSearchLoading(false);
     }
@@ -980,6 +1008,17 @@ export const DJMixerScreen: React.FC<Props> = ({
             )}
           </div>
         </div>
+        {(ytSearchLoading || ytSearchError) && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`mt-2 rounded-lg border px-3 py-2 text-xs ${ytSearchError && !ytSearchLoading ? 'border-amber-500/40 bg-amber-950/30 text-amber-200' : 'border-red-500/30 bg-red-950/20 text-slate-200'}`}
+          >
+            {ytSearchLoading
+              ? (isRtlAr ? 'جارٍ الاتصال بـ YouTube وجلب النتائج...' : 'Connecting to YouTube and loading results...')
+              : ytSearchError}
+          </div>
+        )}
         {ytResults.length > 0 && (
           <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2 max-h-52 overflow-y-auto pr-1">
             {ytResults.map((item) => (
