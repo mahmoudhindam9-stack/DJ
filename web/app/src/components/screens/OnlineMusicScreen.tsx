@@ -1419,6 +1419,12 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
                 <div className="space-y-2">
                   {youtubeAudiusMatches.map((track) => {
                     const audioItem = onlineMusicService.convertAudiusToAudioItem(track);
+                    const videoAudioItem: AudioItem = {
+                      ...audioItem,
+                      youtubeVideoId: selectedYoutubeVideo.id,
+                      youtubeVideoTitle: selectedYoutubeVideo.title,
+                      youtubeChannel: selectedYoutubeVideo.channel,
+                    };
                     return (
                       <div
                         key={track.id}
@@ -1441,7 +1447,7 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             onClick={() => {
-                              onSendToDeckA(audioItem);
+                              onSendToDeckA(videoAudioItem);
                               setMessage(isArabic ? 'تم إرسال النسخة الصوتية إلى Deck A.' : 'Audio version sent to Deck A.');
                               setSelectedYoutubeVideo(null);
                             }}
@@ -1452,7 +1458,7 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
                           </button>
                           <button
                             onClick={() => {
-                              onSendToDeckB(audioItem);
+                              onSendToDeckB(videoAudioItem);
                               setMessage(isArabic ? 'تم إرسال النسخة الصوتية إلى Deck B.' : 'Audio version sent to Deck B.');
                               setSelectedYoutubeVideo(null);
                             }}
