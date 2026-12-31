@@ -997,62 +997,76 @@ export const DJMixerScreen: React.FC<Props> = ({
 
   const togglePlayDeck = (deck: 'A' | 'B') => {
     onPauseMainPlayer();
-    if (deck === 'A') {
-      if (ytVideoIdARef.current) {
-        if (ytPlayingA) {
-          ytPlayerARef.current?.pauseVideo();
-          setYtPlayingA(false);
-          setPlayingA(false);
-        } else if (ytPlayerARef.current) {
-          ytPlayerARef.current.playVideo();
-          setYtPlayingA(true);
-          setPlayingA(true);
-        }
-        return;
-      }
-      if (!deckAEngine.currentTrack && tracks.length > 0) {
-        loadToDeck('A', tracks[0]);
-      }
-      if (deckAEngine.isPlaying) {
-        deckAEngine.pause();
-        setPlayingA(false);
+    const engine = deck === 'A' ? deckAEngine : deckBEngine;
+    const player = deck === 'A' ? ytPlayerARef.current : ytPlayerBRef.current;
+    const videoId = deck === 'A' ? ytVideoIdARef.current : ytVideoIdBRef.current;
+    const paired = deck === 'A' ? pairedAudioA : pairedAudioB;
+    const isPlaying = deck === 'A' ? playingA : playingB;
+    const setDeckPlaying = deck === 'A' ? setPlayingA : setPlayingB;
+    const setVideoPlaying = deck === 'A' ? setYtPlayingA : setYtPlayingB;
+    const requestVideoLoad = deck === 'A' ? setYtPlayRequestA : setYtPlayRequestB;
+
+    if (videoId && paired) {
+      // The YouTube image remains visible and muted; matched Audius audio runs
+      // through this deck's WebAudio DSP chain for EQ, Echo, Reverb and FX.
+      if (engine.isPlaying) {
+        engine.pause();
+        player?.pauseVideo();
+        setVideoPlaying(false);
+        setDeckPlaying(false);
       } else {
-        void deckAEngine.play();
-        setPlayingA(true);
+        player?.mute();
+        if (player) player.playVideo();
+        else requestVideoLoad((request) => request + 1);
+        void engine.play();
+        setVideoPlaying(true);
+        setDeckPlaying(true);
         void cloudSyncService.claimWebAudioOutput({
           isPlaying: true,
-          currentTrack: deckAEngine.currentTrack || tracks[0] || null,
-          positionMs: deckAEngine.currentTimeMs
+          currentTrack: engine.currentTrack,
+          positionMs: engine.currentTimeMs
         });
       }
+      return;
+    }
+
+    if (videoId) {
+      // Direct YouTube playback keeps its original audio. Crossfader / gain
+      // remain active, but browser isolation prevents DSP effects on this stream.
+      if (isPlaying || player?.getPlayerState?.() === 1) {
+        player?.pauseVideo();
+        setVideoPlaying(false);
+        setDeckPlaying(false);
+      } else if (player) {
+        player.unMute();
+        const gain = deck === 'A'
+          ? (crossfader <= 0 ? 1 : Math.max(0, 1 - crossfader))
+          : (crossfader >= 0 ? 1 : Math.max(0, 1 + crossfader));
+        player.setVolume(Math.round((deck === 'A' ? volA : volB) * gain * 100));
+        player.playVideo();
+      } else {
+        requestVideoLoad((request) => request + 1);
+        setYtSearchError(isRtlAr
+          ? `جارٍ تجهيز مشغل Deck ${deck}؛ اضغط تشغيل مرة أخرى عند ظهوره.`
+          : `Preparing Deck ${deck} player; press Play again when it appears.`);
+      }
+      return;
+    }
+
+    if (!engine.currentTrack && tracks.length > 0) {
+      loadToDeck(deck, tracks[Math.min(deck === 'A' ? 0 : 1, tracks.length - 1)]);
+    }
+    if (engine.isPlaying) {
+      engine.pause();
+      setDeckPlaying(false);
     } else {
-      if (ytVideoIdBRef.current) {
-        if (ytPlayingB) {
-          ytPlayerBRef.current?.pauseVideo();
-          setYtPlayingB(false);
-          setPlayingB(false);
-        } else if (ytPlayerBRef.current) {
-          ytPlayerBRef.current.playVideo();
-          setYtPlayingB(true);
-          setPlayingB(true);
-        }
-        return;
-      }
-      if (!deckBEngine.currentTrack && tracks.length > 0) {
-        loadToDeck('B', tracks[Math.min(1, tracks.length - 1)]);
-      }
-      if (deckBEngine.isPlaying) {
-        deckBEngine.pause();
-        setPlayingB(false);
-      } else {
-        void deckBEngine.play();
-        setPlayingB(true);
-        void cloudSyncService.claimWebAudioOutput({
-          isPlaying: true,
-          currentTrack: deckBEngine.currentTrack || tracks[0] || null,
-          positionMs: deckBEngine.currentTimeMs
-        });
-      }
+      void engine.play();
+      setDeckPlaying(true);
+      void cloudSyncService.claimWebAudioOutput({
+        isPlaying: true,
+        currentTrack: engine.currentTrack || tracks[Math.min(deck === 'A' ? 0 : 1, tracks.length - 1)] || null,
+        positionMs: engine.currentTimeMs
+      });
     }
   };
 
