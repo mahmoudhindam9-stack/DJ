@@ -1249,7 +1249,7 @@ export const DJMixerScreen: React.FC<Props> = ({
         )}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2">
           <div className="text-[10px] text-slate-400">
-            {isRtlAr ? 'التشغيل داخل مشغلات YouTube الرسمية الظاهرة. مستوى الصوت والكروس فيدر يعملان؛ مؤثرات EQ والسرعة تعمل مع الملفات المحلية فقط.' : 'Playback uses the visible official YouTube players. Deck gain and crossfader work; DSP, EQ and pitch remain for local audio.'}
+            {isRtlAr ? 'الفيديو الأصلي يعمل بصوته من YouTube. لتفعيل Echo وReverb وEQ مع الصورة، اختر «صوت + مؤثرات» وحمّل النسخة المطابقة إلى الديك؛ سيظل الفيديو ظاهرًا ويعمل الصوت من محرك الميكسَر.' : 'Direct YouTube plays with its original sound. To apply Echo, Reverb and EQ while keeping video visible, use “Find DSP audio” and load a verified match; the video stays visible while the deck processes the matched audio.'}
           </div>
           <div className="flex flex-wrap gap-2">
             {ytAutomationMode === 'auto-dj' && <button type="button" onClick={startAutoDJ} disabled={ytQueue.length === 0 || ytAutoDjActive} className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold">{isRtlAr ? 'ابدأ Auto DJ' : 'Start Auto DJ'}</button>}
@@ -1348,7 +1348,7 @@ export const DJMixerScreen: React.FC<Props> = ({
           </div>
 
           {/* Pitch / Tempo Fader Card */}
-          <div className="flex flex-col items-center justify-center gap-1.5 bg-slate-950/85 border border-slate-800 rounded-xl px-3 py-2.5 min-w-[115px]">
+          <div className="flex flex-col items-center justify-center gap-2 bg-slate-950/85 border border-slate-800 rounded-xl px-3 py-2.5 min-w-[145px]">
             <div className="flex items-center justify-between w-full">
               <span className="text-[10px] text-slate-300 font-extrabold tracking-wider">
                 {isRtlAr ? 'السرعة' : 'TEMPO'}
@@ -1377,7 +1377,7 @@ export const DJMixerScreen: React.FC<Props> = ({
                 setSpeedA(v);
                 deckAEngine.setPitch(v);
               }}
-              className="w-24 accent-cyan-400 h-2 cursor-pointer"
+              className="w-full accent-cyan-400 cursor-pointer"
             />
             <span className="text-xs font-mono font-bold text-cyan-300">
               {(speedA * 100).toFixed(0)}%
@@ -1787,7 +1787,7 @@ export const DJMixerScreen: React.FC<Props> = ({
           </div>
 
           {/* Pitch / Tempo Fader Card */}
-          <div className="flex flex-col items-center justify-center gap-1.5 bg-slate-950/85 border border-slate-800 rounded-xl px-3 py-2.5 min-w-[115px]">
+          <div className="flex flex-col items-center justify-center gap-2 bg-slate-950/85 border border-slate-800 rounded-xl px-3 py-2.5 min-w-[145px]">
             <div className="flex items-center justify-between w-full">
               <span className="text-[10px] text-slate-300 font-extrabold tracking-wider">
                 {isRtlAr ? 'السرعة' : 'TEMPO'}
@@ -1816,7 +1816,7 @@ export const DJMixerScreen: React.FC<Props> = ({
                 setSpeedB(v);
                 deckBEngine.setPitch(v);
               }}
-              className="w-24 accent-pink-400 h-2 cursor-pointer"
+              className="w-full accent-pink-400 cursor-pointer"
             />
             <span className="text-xs font-mono font-bold text-pink-300">
               {(speedB * 100).toFixed(0)}%
