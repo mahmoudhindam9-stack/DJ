@@ -767,6 +767,17 @@ export const DJMixerScreen: React.FC<Props> = ({
       if (ytVideoIdBRef.current) setPlayingB(isPlaying);
     }
 
+    // Keep the muted YouTube picture in step with its matched DSP audio track,
+    // including when the user pauses directly from the embedded video controls.
+    const engine = deck === 'A' ? deckAEngine : deckBEngine;
+    const videoId = deck === 'A' ? ytVideoIdARef.current : ytVideoIdBRef.current;
+    const pairedAudio = Boolean(videoId && engine.currentTrack?.youtubeVideoId === videoId);
+    if (pairedAudio && state === 1 && !engine.isPlaying) {
+      void engine.play();
+    } else if (pairedAudio && (state === 0 || state === 2) && engine.isPlaying) {
+      engine.pause();
+    }
+
     if (state === 5 && ytAutoDjActiveRef.current) {
       // Ignore CUED events from an old/manual video; only queued Auto DJ tracks can become standby.
       if (ytQueuedDecksRef.current[deck]) {
