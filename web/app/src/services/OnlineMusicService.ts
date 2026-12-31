@@ -29,6 +29,17 @@ export interface ResolvedOnlineTrack {
   duration?: number;
 }
 
+export interface YouTubeVideo {
+  id: string;
+  title: string;
+  channel: string;
+  thumbnail: string;
+  publishedAt: string;
+  description?: string;
+  duration?: string;
+  viewCount?: string;
+}
+
 type OnlineApiResponse<T> = {
   ok: boolean;
   data?: T;
@@ -160,6 +171,41 @@ class OnlineMusicService {
     return this.fetchAudiusTracks(
       `/tracks/search?query=${encodeURIComponent(query)}&limit=50&sort_method=relevant`
     );
+  }
+
+  async searchYouTube(query: string): Promise<YouTubeVideo[]> {
+    const term = query.trim();
+    if (!term) return [];
+
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await fetch(
+        `/api/youtube/search?q=${encodeURIComponent(term)}&limit=30`,
+        {
+          signal: controller.signal,
+          headers: { Accept: 'application/json' },
+        }
+      );
+      const payload = await response.json().catch(() => null) as
+        | { ok?: boolean; items?: YouTubeVideo[]; error?: string }
+        | null;
+
+      if (!response.ok || !payload?.ok) {
+        throw new Error(payload?.error || `YouTube search failed (HTTP ${response.status}).`);
+      }
+
+      return Array.isArray(payload.items)
+        ? payload.items.filter((item) => /^[A-Za-z0-9_-]{11}$/.test(item.id)).slice(0, 30)
+        : [];
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new Error('YouTube search timed out. Please try again.');
+      }
+      throw error;
+    } finally {
+      window.clearTimeout(timeout);
+    }
   }
 
   convertAudiusToAudioItem(track: AudiusTrack): AudioItem {

@@ -15,6 +15,10 @@ export interface AudioItem {
   downloadUri?: string;
   /** Optional failover stream URLs if primary uri fails to load. */
   fallbackUris?: string[];
+  /** Optional YouTube video shown muted above a separate DSP-processed audio match. */
+  youtubeVideoId?: string;
+  youtubeVideoTitle?: string;
+  youtubeChannel?: string;
   isFavorite?: boolean;
   playCount?: number;
   lastPlayed?: number;
