@@ -359,7 +359,10 @@ export const DJMixerScreen: React.FC<Props> = ({
   const [ytQuery, setYtQuery] = useState('');
   const [ytResults, setYtResults] = useState<YouTubeSearchItem[]>([]);
   const [ytSearchLoading, setYtSearchLoading] = useState(false);
-  const [, setYtSearchError] = useState('');
+  const [ytSearchError, setYtSearchError] = useState('');
+  const [ytMatchVideo, setYtMatchVideo] = useState<YouTubeSearchItem | null>(null);
+  const [ytAudioMatches, setYtAudioMatches] = useState<AudiusTrack[]>([]);
+  const [ytAudioMatchesLoading, setYtAudioMatchesLoading] = useState(false);
   const [ytAutomationMode, setYtAutomationMode] = useState<'manual' | 'auto-a' | 'auto-b' | 'fill-both' | 'auto-dj' | 'mix-both'>('manual');
   const [ytTargetDeck, setYtTargetDeck] = useState<'A' | 'B'>('A');
   const [ytFillNextDeck, setYtFillNextDeck] = useState<'A' | 'B'>('A');
@@ -373,6 +376,9 @@ export const DJMixerScreen: React.FC<Props> = ({
   const [ytPlayingA, setYtPlayingA] = useState(false);
   const [ytPlayingB, setYtPlayingB] = useState(false);
   const [ytPlayRequestA, setYtPlayRequestA] = useState(0);
+  const [ytPlayRequestB, setYtPlayRequestB] = useState(0);
+  const [ytQualityA, setYtQualityA] = useState(() => readSavedYouTubeQuality('A'));
+  const [ytQualityB, setYtQualityB] = useState(() => readSavedYouTubeQuality('B'));
   const [ytPlayerReadyA, setYtPlayerReadyA] = useState(false);
   const [ytPlayerReadyB, setYtPlayerReadyB] = useState(false);
 
@@ -395,6 +401,57 @@ export const DJMixerScreen: React.FC<Props> = ({
   ytVideoIdBRef.current = ytVideoIdB;
   ytQueueRef.current = ytQueue;
 
+  const pairedAudioA = Boolean(ytVideoIdA && songA?.youtubeVideoId === ytVideoIdA);
+  const pairedAudioB = Boolean(ytVideoIdB && songB?.youtubeVideoId === ytVideoIdB);
+  const deckAHasDspAudio = Boolean(songA && (!ytVideoIdA || pairedAudioA));
+  const deckBHasDspAudio = Boolean(songB && (!ytVideoIdB || pairedAudioB));
+  const hasDspAudio = deckAHasDspAudio || deckBHasDspAudio;
+
+  const rememberYouTubeQuality = (deck: 'A' | 'B', quality: string) => {
+    const nextQuality = quality || 'auto';
+    if (deck === 'A') setYtQualityA(nextQuality);
+    else setYtQualityB(nextQuality);
+    try {
+      window.localStorage.setItem(`dj-youtube-last-quality-${deck}`, nextQuality);
+    } catch {
+      // The current quality label remains usable for this session.
+    }
+  };
+
+  const findYouTubeAudioMatch = async (video: YouTubeSearchItem) => {
+    setYtMatchVideo(video);
+    setYtAudioMatches([]);
+    setYtAudioMatchesLoading(true);
+    setYtSearchError('');
+    try {
+      const matches = await onlineMusicService.searchAudius(video.title);
+      setYtAudioMatches(matches.slice(0, 8));
+      setYtSearchError(matches.length
+        ? (isRtlAr
+          ? `تم العثور على ${Math.min(matches.length, 8)} نسخ صوتية محتملة. راجع العنوان والفنان قبل التحميل؛ هذه نسخ مستقلة عن YouTube.`
+          : `Found ${Math.min(matches.length, 8)} possible audio versions. Verify title and artist; these are independent Audius tracks.`)
+        : (isRtlAr ? 'لم نعثر على نسخة صوتية قابلة للتشغيل لهذا الفيديو.' : 'No playable audio match was found for this video.'));
+    } catch (error) {
+      setYtSearchError(error instanceof Error ? error.message : (isRtlAr ? 'تعذر البحث عن نسخة صوتية.' : 'Could not search for a playable audio version.'));
+    } finally {
+      setYtAudioMatchesLoading(false);
+    }
+  };
+
+  const rememberYouTubeMatchOnDeck = (deck: 'A' | 'B', track: AudiusTrack) => {
+    if (!ytMatchVideo) return;
+    const matchedAudio: AudioItem = {
+      ...onlineMusicService.convertAudiusToAudioItem(track),
+      youtubeVideoId: ytMatchVideo.id,
+      youtubeVideoTitle: ytMatchVideo.title,
+      youtubeChannel: ytMatchVideo.channel
+    };
+    loadToDeck(deck, matchedAudio);
+    setYtSearchError(isRtlAr
+      ? `تم تحميل الفيديو وصوته إلى Deck ${deck}. الصوت الآن يمر بمحرك المؤثرات.`
+      : `Video and matched audio loaded into Deck ${deck}. Audio is now routed through the DSP effects.`);
+  };
+
   const assignYouTubeToDeck = (deck: 'A' | 'B', item: YouTubeSearchItem) => {
     onPauseMainPlayer();
     const metadata: YouTubeMetadata = {
@@ -413,6 +470,7 @@ export const DJMixerScreen: React.FC<Props> = ({
       setYtPlayingA(false);
       setYtMetaA(metadata);
       setYtVideoIdA(item.id);
+      setYtPlayRequestA((request) => request + 1);
     } else {
       ytReadyBRef.current = false;
       deckBEngine.pause();
@@ -421,6 +479,7 @@ export const DJMixerScreen: React.FC<Props> = ({
       setYtPlayingB(false);
       setYtMetaB(metadata);
       setYtVideoIdB(item.id);
+      setYtPlayRequestB((request) => request + 1);
     }
   };
 
@@ -760,7 +819,9 @@ export const DJMixerScreen: React.FC<Props> = ({
   // Subscribe to Deck A & Deck B updates
   useEffect(() => {
     const syncDecks = () => {
-      if (!ytVideoIdARef.current) {
+      const pairedA = Boolean(ytVideoIdARef.current && deckAEngine.currentTrack?.youtubeVideoId === ytVideoIdARef.current);
+      const pairedB = Boolean(ytVideoIdBRef.current && deckBEngine.currentTrack?.youtubeVideoId === ytVideoIdBRef.current);
+      if (!ytVideoIdARef.current || pairedA) {
         setSongA(deckAEngine.currentTrack);
         setPlayingA(deckAEngine.isPlaying);
         setPosAMs(deckAEngine.currentTimeMs);
@@ -768,7 +829,7 @@ export const DJMixerScreen: React.FC<Props> = ({
         setSpeedA(deckAEngine.pitch);
         setLoopA(deckAEngine.loopBeats > 0);
       }
-      if (!ytVideoIdBRef.current) {
+      if (!ytVideoIdBRef.current || pairedB) {
         setSongB(deckBEngine.currentTrack);
         setPlayingB(deckBEngine.isPlaying);
         setPosBMs(deckBEngine.currentTimeMs);
