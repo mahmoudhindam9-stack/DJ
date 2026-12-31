@@ -419,6 +419,7 @@ export const DJMixerScreen: React.FC<Props> = ({
   };
 
   const findYouTubeAudioMatch = async (video: YouTubeSearchItem) => {
+    setYtResults([]);
     setYtMatchVideo(video);
     setYtAudioMatches([]);
     setYtAudioMatchesLoading(true);
@@ -929,12 +930,18 @@ export const DJMixerScreen: React.FC<Props> = ({
   // Handle external load requests from Library / Online Music
   useEffect(() => {
     if (!externalLoadRequest) return;
-    // Cue the incoming track; the DJ starts it from the deck's PLAY control.
-    loadToDeck(externalLoadRequest.deck, externalLoadRequest.song, false);
+    // The App starts this source inside the Send-to-Deck click. This step only
+    // attaches its paired YouTube player and visual deck state.
+    loadToDeck(externalLoadRequest.deck, externalLoadRequest.song, true, true);
     onClearExternalLoad?.();
   }, [externalLoadRequest]);
 
-  const loadToDeck = (deck: 'A' | 'B', item: AudioItem, playImmediately = false) => {
+  const loadToDeck = (
+    deck: 'A' | 'B',
+    item: AudioItem,
+    playImmediately = false,
+    alreadyLoadedFromUserGesture = false
+  ) => {
     onPauseMainPlayer();
     const linkedVideoId = item.youtubeVideoId || null;
     const linkedVideo: YouTubeMetadata | null = linkedVideoId ? {
@@ -949,11 +956,16 @@ export const DJMixerScreen: React.FC<Props> = ({
     if (deck === 'A') {
       if (!linkedVideoId) ytPlayerARef.current?.stopVideo();
       ytReadyARef.current = false;
-      deckAEngine.pause();
+      const deckAAlreadyHasTrack = alreadyLoadedFromUserGesture &&
+        deckAEngine.currentTrack?.id === item.id &&
+        deckAEngine.currentTrack?.uri === item.uri;
+      if (!deckAAlreadyHasTrack) {
+        deckAEngine.pause();
+        deckAEngine.loadTrack(item);
+      }
       deckAEngine.setEffect(activeFx);
       deckAEngine.setFxAmount(fxWet);
       deckAEngine.setChannelEq(bassA, midA, highA);
-      deckAEngine.loadTrack(item);
       setSongA(item);
       setPosAMs(0);
       if (linkedVideoId) {
@@ -962,8 +974,8 @@ export const DJMixerScreen: React.FC<Props> = ({
         if (playImmediately) setYtPlayRequestA((request) => request + 1);
         ytPlayerARef.current?.mute();
         setYtPlayingA(false);
-        setPlayingA(false);
-        if (playImmediately) {
+        setPlayingA(deckAEngine.isPlaying);
+        if (playImmediately && !deckAAlreadyHasTrack) {
           void deckAEngine.play().then((started) => {
             setYtPlayingA(started);
             setPlayingA(started);
@@ -980,8 +992,8 @@ export const DJMixerScreen: React.FC<Props> = ({
         setYtVideoIdA(null);
         setYtMetaA(null);
         setYtPlayingA(false);
-        setPlayingA(false);
-        if (playImmediately) {
+        setPlayingA(deckAEngine.isPlaying);
+        if (playImmediately && !deckAAlreadyHasTrack) {
           void deckAEngine.play().then((started) => {
             setPlayingA(started);
             if (!started) {
@@ -997,11 +1009,16 @@ export const DJMixerScreen: React.FC<Props> = ({
     } else {
       if (!linkedVideoId) ytPlayerBRef.current?.stopVideo();
       ytReadyBRef.current = false;
-      deckBEngine.pause();
+      const deckBAlreadyHasTrack = alreadyLoadedFromUserGesture &&
+        deckBEngine.currentTrack?.id === item.id &&
+        deckBEngine.currentTrack?.uri === item.uri;
+      if (!deckBAlreadyHasTrack) {
+        deckBEngine.pause();
+        deckBEngine.loadTrack(item);
+      }
       deckBEngine.setEffect(activeFx);
       deckBEngine.setFxAmount(fxWet);
       deckBEngine.setChannelEq(bassB, midB, highB);
-      deckBEngine.loadTrack(item);
       setSongB(item);
       setPosBMs(0);
       if (linkedVideoId) {
@@ -1010,8 +1027,8 @@ export const DJMixerScreen: React.FC<Props> = ({
         if (playImmediately) setYtPlayRequestB((request) => request + 1);
         ytPlayerBRef.current?.mute();
         setYtPlayingB(false);
-        setPlayingB(false);
-        if (playImmediately) {
+        setPlayingB(deckBEngine.isPlaying);
+        if (playImmediately && !deckBAlreadyHasTrack) {
           void deckBEngine.play().then((started) => {
             setYtPlayingB(started);
             setPlayingB(started);
@@ -1028,8 +1045,8 @@ export const DJMixerScreen: React.FC<Props> = ({
         setYtVideoIdB(null);
         setYtMetaB(null);
         setYtPlayingB(false);
-        setPlayingB(false);
-        if (playImmediately) {
+        setPlayingB(deckBEngine.isPlaying);
+        if (playImmediately && !deckBAlreadyHasTrack) {
           void deckBEngine.play().then((started) => {
             setPlayingB(started);
             if (!started) {
@@ -1253,9 +1270,9 @@ export const DJMixerScreen: React.FC<Props> = ({
         onChange={(e) => void handleLocalFilePick('B', e)}
       />
 
-      <section data-testid="youtube-dj-console" className="lg:col-span-12 min-w-0 rounded-xl border border-red-500/25 bg-slate-900/95 px-2 py-1.5 shadow-sm">
-        <div className="flex flex-row items-center gap-2 flex-wrap">
-          <div className="flex flex-1 min-w-[220px] gap-1.5">
+      <section data-testid="youtube-dj-console" className="dj-youtube-search-console lg:col-span-12 min-w-0 rounded-xl border border-red-500/25 bg-slate-900/95 px-2 py-1 shadow-sm">
+        <div className="dj-youtube-toolbar flex flex-row items-center gap-2 min-w-0">
+          <div className="dj-youtube-search-input flex flex-1 min-w-0 gap-1.5">
             <input type="text" value={ytQuery} maxLength={160}
               onChange={(event) => setYtQuery(event.target.value)}
               onKeyDown={(event) => { if (event.key === 'Enter') void searchYouTube(); }}
@@ -1267,9 +1284,9 @@ export const DJMixerScreen: React.FC<Props> = ({
               {ytSearchLoading ? (isRtlAr ? 'بحث...' : 'Searching...') : (isRtlAr ? 'بحث' : 'Search')}
             </button>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="dj-youtube-search-options flex items-center gap-1.5 shrink-0">
             <select value={ytAutomationMode} onChange={(event) => setYtAutomationMode(event.target.value as typeof ytAutomationMode)}
-              className="w-[185px] max-w-[42vw] bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-white">
+              className="w-[170px] max-w-[34vw] bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-white">
               <option value="manual">{isRtlAr ? 'يدوي: اختر الديك' : 'Manual: choose deck'}</option>
               <option value="auto-a">{isRtlAr ? 'تعيين تلقائي للديك A' : 'Auto assign Deck A'}</option>
               <option value="auto-b">{isRtlAr ? 'تعيين تلقائي للديك B' : 'Auto assign Deck B'}</option>
@@ -1286,38 +1303,40 @@ export const DJMixerScreen: React.FC<Props> = ({
           </div>
         </div>
         {ytResults.length > 0 && (
-          <div className="mt-2 flex gap-2 overflow-x-auto overflow-y-hidden pb-1 max-w-full">
-            {ytResults.map((item) => (
-              <div key={item.id} className="min-w-[270px] max-w-[320px] shrink-0 flex gap-2 rounded-lg bg-slate-950 border border-slate-800 p-1.5">
-                {item.thumbnail ? <img src={item.thumbnail} alt="" className="w-16 h-12 rounded object-cover shrink-0" loading="lazy" /> : null}
-                <div className="min-w-0 flex-1">
-                  <div className="text-[11px] font-bold text-white leading-snug line-clamp-2">{item.title}</div>
-                  <div className="text-[10px] text-slate-400 truncate mt-1">{item.channel}</div>
-                  <div className="flex flex-wrap gap-1 mt-2">
-                    {(ytAutomationMode === 'manual' || ytAutomationMode === 'mix-both') ? (
-                      <>
-                        <button type="button" onClick={() => assignYouTubeToDeck('A', item)} className="px-2 py-1 rounded bg-cyan-600/25 text-cyan-200 text-[10px] font-bold">Load A</button>
-                        <button type="button" onClick={() => assignYouTubeToDeck('B', item)} className="px-2 py-1 rounded bg-pink-600/25 text-pink-200 text-[10px] font-bold">Load B</button>
-                        <button type="button" onClick={() => void findYouTubeAudioMatch(item)} className="px-2 py-1 rounded bg-purple-600/25 text-purple-200 text-[10px] font-bold">{isRtlAr ? 'صوت + مؤثرات' : 'Find DSP audio'}</button>
-                      </>
-                    ) : (
-                      <button type="button" onClick={() => selectYouTubeResult(item)} className="px-2 py-1 rounded bg-red-600/25 hover:bg-red-600/40 text-red-200 text-[10px] font-bold">
-                        {ytAutomationMode === 'auto-a' ? 'Load to A' : ytAutomationMode === 'auto-b' ? 'Load to B' : ytAutomationMode === 'fill-both' ? ('Fill Deck ' + ytFillNextDeck) : (isRtlAr ? 'إضافة لقائمة Auto DJ' : 'Add to Auto DJ')}
-                      </button>
-                    )}
+          <div className="dj-youtube-results-popover" role="region" aria-label={isRtlAr ? 'نتائج بحث YouTube' : 'YouTube search results'}>
+            <div className="dj-youtube-results-strip">
+              {ytResults.map((item) => (
+                <div key={item.id} className="dj-youtube-result-card rounded-lg bg-slate-950 border border-slate-800 p-1.5">
+                  {item.thumbnail ? <img src={item.thumbnail} alt="" className="w-14 h-10 rounded object-cover shrink-0" loading="lazy" /> : null}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] font-bold text-white leading-snug truncate" title={item.title}>{item.title}</div>
+                    <div className="text-[9px] text-slate-400 truncate">{item.channel}</div>
+                    <div className="dj-youtube-result-actions flex gap-1 mt-1">
+                      {(ytAutomationMode === 'manual' || ytAutomationMode === 'mix-both') ? (
+                        <>
+                          <button type="button" onClick={() => assignYouTubeToDeck('A', item)} className="px-1.5 py-0.5 rounded bg-cyan-600/25 text-cyan-200 text-[9px] font-bold whitespace-nowrap">A</button>
+                          <button type="button" onClick={() => assignYouTubeToDeck('B', item)} className="px-1.5 py-0.5 rounded bg-pink-600/25 text-pink-200 text-[9px] font-bold whitespace-nowrap">B</button>
+                          <button type="button" onClick={() => void findYouTubeAudioMatch(item)} className="px-1.5 py-0.5 rounded bg-purple-600/25 text-purple-200 text-[9px] font-bold whitespace-nowrap">{isRtlAr ? 'صوت + مؤثرات' : 'DSP audio'}</button>
+                        </>
+                      ) : (
+                        <button type="button" onClick={() => selectYouTubeResult(item)} className="px-1.5 py-0.5 rounded bg-red-600/25 text-red-200 text-[9px] font-bold whitespace-nowrap">
+                          {ytAutomationMode === 'auto-a' ? 'Load A' : ytAutomationMode === 'auto-b' ? 'Load B' : ytAutomationMode === 'fill-both' ? ('Fill ' + ytFillNextDeck) : (isRtlAr ? 'قائمة Auto DJ' : 'Add to Auto DJ')}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
         )}
         {ytSearchError && (
-          <div className="mt-1.5 rounded-lg border border-amber-500/30 bg-amber-950/20 px-2 py-1.5 text-[11px] text-amber-200" role="status">
+          <div className="dj-youtube-search-error rounded-lg border border-amber-500/30 bg-amber-950/20 px-2 py-1.5 text-[11px] text-amber-200" role="status">
             {ytSearchError}
           </div>
         )}
         {ytMatchVideo && (
-          <div className="mt-3 rounded-xl border border-cyan-500/30 bg-slate-950/80 p-3 space-y-2">
+          <div className="dj-youtube-match-popover rounded-xl border border-cyan-500/30 bg-slate-950/95 p-3 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-xs font-extrabold text-white">{isRtlAr ? 'صوت قابل للمؤثرات مع فيديو YouTube' : 'DSP audio match + YouTube video'}</div>
