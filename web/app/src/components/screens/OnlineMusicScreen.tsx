@@ -82,6 +82,38 @@ function formatMs(ms?: number): string {
   return `${minutes}:${seconds.toString().padStart(2, '0')}`;
 }
 
+function formatYouTubeDuration(duration?: string): string {
+  const match = duration?.match(/^PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?$/);
+  if (!match) return '—';
+  const hours = Number(match[1] || 0);
+  const minutes = Number(match[2] || 0);
+  const seconds = Number(match[3] || 0);
+  const totalSeconds = hours * 3600 + minutes * 60 + seconds;
+  if (!totalSeconds) return '—';
+  const mm = Math.floor(totalSeconds / 60);
+  const ss = totalSeconds % 60;
+  return hours > 0
+    ? `${hours}:${String(mm % 60).padStart(2, '0')}:${String(ss).padStart(2, '0')}`
+    : `${mm}:${String(ss).padStart(2, '0')}`;
+}
+
+function formatYouTubeDate(value: string, isArabic: boolean): string {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return new Intl.DateTimeFormat(isArabic ? 'ar-EG' : 'en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  }).format(date);
+}
+
+function formatYouTubeViews(value: string, isArabic: boolean): string {
+  const count = Number(value);
+  if (!Number.isFinite(count) || count <= 0) return '—';
+  return new Intl.NumberFormat(isArabic ? 'ar-EG' : 'en-US').format(count);
+}
+
 export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
   themeColors,
   isArabic,
@@ -105,6 +137,8 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
   const [audiusTracks, setAudiusTracks] = useState<AudiusTrack[]>([]);
   const [youtubeVideos, setYoutubeVideos] = useState<YouTubeVideo[]>([]);
   const [selectedYoutubeVideo, setSelectedYoutubeVideo] = useState<YouTubeVideo | null>(null);
+  const [youtubeAudiusMatches, setYoutubeAudiusMatches] = useState<AudiusTrack[]>([]);
+  const [youtubeMatchesLoading, setYoutubeMatchesLoading] = useState(false);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -188,6 +222,9 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
     setSearchResults(null);
     setActiveSection(null);
     setSectionHistory([]);
+    setSelectedYoutubeVideo(null);
+    setYoutubeAudiusMatches([]);
+    setYoutubeMatchesLoading(false);
     setSubTab('SONGS');
     setCurrentPage(1);
     if (source === 'ALBUMATY') {
@@ -258,10 +295,12 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
       } else {
         const videos = await onlineMusicService.searchYouTube(trimmed);
         setYoutubeVideos(videos);
+        setSelectedYoutubeVideo(null);
+        setYoutubeAudiusMatches([]);
         setMessage(
           videos.length === 0
             ? (isArabic ? 'لم يتم العثور على نتائج في YouTube.' : 'No YouTube results were found.')
-            : null
+            : (isArabic ? `تم العثور على ${videos.length} نتيجة. اختر أغنية لعرض تفاصيلها.` : `Found ${videos.length} results. Select a song to view its details.`)
         );
       }
     } catch (error) {
@@ -274,6 +313,31 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
       );
     } finally {
       setLoading(false);
+    }
+  };
+
+  const findPlayableYouTubeAudio = async (video: YouTubeVideo) => {
+    setYoutubeMatchesLoading(true);
+    setYoutubeAudiusMatches([]);
+    setErrorMessage(null);
+    try {
+      // YouTube does not expose a raw audio file to DJ decks. Search Audius for
+      // a directly playable alternative and let the user verify the match.
+      const matches = await onlineMusicService.searchAudius(video.title);
+      setYoutubeAudiusMatches(matches.slice(0, 8));
+      setMessage(
+        matches.length > 0
+          ? (isArabic ? `وجدنا ${Math.min(matches.length, 8)} نسخة صوتية محتملة على Audius. تحقق من تطابقها قبل التحميل.` : `Found ${Math.min(matches.length, 8)} possible Audius audio matches. Verify the track before loading it.`)
+          : (isArabic ? 'لم نعثر على نسخة صوتية مطابقة على Audius.' : 'No playable Audius match was found.')
+      );
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error
+          ? error.message
+          : (isArabic ? 'تعذر البحث عن مصدر صوتي قابل للتشغيل.' : 'Could not search for a playable audio source.')
+      );
+    } finally {
+      setYoutubeMatchesLoading(false);
     }
   };
 
@@ -958,15 +1022,20 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="font-bold text-xs line-clamp-2" title={video.title}>{video.title}</div>
-                      <div className="text-[10px] opacity-60 truncate">{video.channel}</div>
+                      <div className="text-[10px] opacity-60 truncate">
+                        {video.channel} • {formatYouTubeDuration(video.duration)}
+                      </div>
                     </div>
                     <button
-                      onClick={() => setSelectedYoutubeVideo(video)}
-                      className="p-2 rounded-lg text-white shrink-0"
+                      onClick={() => {
+                        setYoutubeAudiusMatches([]);
+                        setSelectedYoutubeVideo(video);
+                      }}
+                      className="px-2.5 py-2 rounded-lg text-white shrink-0 text-[11px] font-bold"
                       style={{ backgroundColor: themeColors.primary }}
-                      title={isArabic ? 'تشغيل على YouTube' : 'Play on YouTube'}
+                      title={isArabic ? 'عرض معلومات الأغنية والاختيارات' : 'View song details and options'}
                     >
-                      <Play className="w-3.5 h-3.5 fill-current" />
+                      {isArabic ? 'التفاصيل' : 'Details'}
                     </button>
                     <a
                       href={`https://www.youtube.com/watch?v=${video.id}`}
@@ -1263,14 +1332,21 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
           onClick={() => setSelectedYoutubeVideo(null)}
         >
           <div
-            className="w-full max-w-4xl rounded-2xl border p-3 space-y-2"
+            className="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl border p-3 sm:p-4 space-y-3"
             style={{ backgroundColor: themeColors.surface, borderColor: themeColors.border }}
             onClick={(event) => event.stopPropagation()}
           >
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <div className="font-bold text-sm truncate">{selectedYoutubeVideo.title}</div>
-                <div className="text-xs opacity-60 truncate">{selectedYoutubeVideo.channel}</div>
+                <div className="font-bold text-sm sm:text-base">{selectedYoutubeVideo.title}</div>
+                <div className="text-xs opacity-70 mt-1">{selectedYoutubeVideo.channel}</div>
+                <div className="text-[11px] opacity-60 mt-1">
+                  {isArabic ? 'تاريخ النشر' : 'Published'}: {formatYouTubeDate(selectedYoutubeVideo.publishedAt, isArabic)}
+                  {' • '}
+                  {isArabic ? 'المدة' : 'Duration'}: {formatYouTubeDuration(selectedYoutubeVideo.duration)}
+                  {' • '}
+                  {isArabic ? 'المشاهدات' : 'Views'}: {formatYouTubeViews(selectedYoutubeVideo.viewCount || '', isArabic)}
+                </div>
               </div>
               <button
                 onClick={() => setSelectedYoutubeVideo(null)}
@@ -1281,14 +1357,128 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {selectedYoutubeVideo.description && (
+              <p className="text-xs opacity-70 whitespace-pre-wrap line-clamp-3">
+                {selectedYoutubeVideo.description}
+              </p>
+            )}
+
             <div className="aspect-video overflow-hidden rounded-xl bg-black">
               <iframe
                 title={selectedYoutubeVideo.title}
                 src={`https://www.youtube-nocookie.com/embed/${selectedYoutubeVideo.id}?autoplay=1&rel=0`}
                 className="w-full h-full"
                 allow="autoplay; encrypted-media; picture-in-picture; web-share"
+                referrerPolicy="strict-origin-when-cross-origin"
                 allowFullScreen
               />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href={`https://www.youtube.com/watch?v=${selectedYoutubeVideo.id}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-2 rounded-lg border text-xs font-bold"
+                style={{ borderColor: themeColors.border, color: themeColors.textPrimary }}
+              >
+                {isArabic ? 'فتح الفيديو على YouTube' : 'Open on YouTube'}
+              </a>
+              <button
+                onClick={() => findPlayableYouTubeAudio(selectedYoutubeVideo)}
+                disabled={youtubeMatchesLoading}
+                className="px-3 py-2 rounded-lg text-xs font-bold text-white disabled:opacity-50"
+                style={{ backgroundColor: themeColors.primary }}
+              >
+                {youtubeMatchesLoading
+                  ? (isArabic ? 'جاري البحث عن نسخة صوتية...' : 'Finding playable audio...')
+                  : (isArabic ? 'البحث عن نسخة للديك والتنزيل' : 'Find audio for decks / download')}
+              </button>
+            </div>
+
+            <div
+              className="rounded-xl border p-3 space-y-2"
+              style={{ borderColor: themeColors.border, backgroundColor: themeColors.surfaceVariant }}
+            >
+              <div className="font-bold text-xs">
+                {isArabic ? 'نسخ صوتية متاحة للديك والتنزيل' : 'Audio versions for deck playback and download'}
+              </div>
+              <p className="text-[11px] opacity-70">
+                {isArabic
+                  ? 'مشغل YouTube الرسمي يعرض الفيديو فقط ولا يوفّر ملف MP3 أو مسارًا صوتيًا لمحرك الميكسَر. نبحث هنا عن نسخة صوتية مستقلة على Audius؛ راجع العنوان والفنان قبل استخدامها.'
+                  : 'The official YouTube player does not provide an MP3 file or raw audio stream to the DJ mixer. We search Audius for a separate playable audio version; verify the title and artist before using it.'}
+              </p>
+
+              {youtubeMatchesLoading ? (
+                <div className="text-xs opacity-70 py-2">
+                  {isArabic ? 'جاري البحث...' : 'Searching...'}
+                </div>
+              ) : youtubeAudiusMatches.length > 0 ? (
+                <div className="space-y-2">
+                  {youtubeAudiusMatches.map((track) => {
+                    const audioItem = onlineMusicService.convertAudiusToAudioItem(track);
+                    return (
+                      <div
+                        key={track.id}
+                        className="rounded-lg border p-2 flex flex-wrap sm:flex-nowrap items-center gap-2"
+                        style={{ borderColor: themeColors.border, backgroundColor: themeColors.surface }}
+                      >
+                        <div className="w-10 h-10 rounded-md overflow-hidden shrink-0 flex items-center justify-center bg-black">
+                          {track.artworkUrl ? (
+                            <img src={track.artworkUrl} alt={track.title} className="w-full h-full object-cover" />
+                          ) : (
+                            <Music2 className="w-5 h-5 text-white" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="font-bold text-xs truncate">{track.title}</div>
+                          <div className="text-[10px] opacity-65 truncate">
+                            {track.artist} • {formatMs(track.duration)}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            onClick={() => {
+                              onSendToDeckA(audioItem);
+                              setMessage(isArabic ? 'تم إرسال النسخة الصوتية إلى Deck A.' : 'Audio version sent to Deck A.');
+                              setSelectedYoutubeVideo(null);
+                            }}
+                            className="px-2 py-1.5 rounded-md border text-[10px] font-bold"
+                            style={{ borderColor: themeColors.accentA, color: themeColors.accentA }}
+                          >
+                            Deck A
+                          </button>
+                          <button
+                            onClick={() => {
+                              onSendToDeckB(audioItem);
+                              setMessage(isArabic ? 'تم إرسال النسخة الصوتية إلى Deck B.' : 'Audio version sent to Deck B.');
+                              setSelectedYoutubeVideo(null);
+                            }}
+                            className="px-2 py-1.5 rounded-md border text-[10px] font-bold"
+                            style={{ borderColor: themeColors.accentB, color: themeColors.accentB }}
+                          >
+                            Deck B
+                          </button>
+                          <button
+                            onClick={() => downloadAudius(track)}
+                            className="px-2 py-1.5 rounded-md border text-[10px] font-bold flex items-center gap-1"
+                            style={{ borderColor: themeColors.border, color: themeColors.textPrimary }}
+                            title={isArabic ? 'تنزيل النسخة الصوتية' : 'Download audio version'}
+                          >
+                            <Download className="w-3 h-3" />
+                            MP3
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="text-[11px] opacity-55 py-1">
+                  {isArabic ? 'لم يتم البحث بعد. اضغط الزر أعلاه للبحث عن نسخة صوتية.' : 'No audio lookup yet. Press the button above to search for an audio version.'}
+                </div>
+              )}
             </div>
           </div>
         </div>
