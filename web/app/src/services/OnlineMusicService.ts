@@ -35,6 +35,9 @@ export interface YouTubeVideo {
   channel: string;
   thumbnail: string;
   publishedAt: string;
+  description?: string;
+  duration?: string;
+  viewCount?: string;
 }
 
 type OnlineApiResponse<T> = {
