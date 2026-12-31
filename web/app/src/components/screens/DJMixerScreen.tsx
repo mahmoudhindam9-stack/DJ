@@ -37,7 +37,48 @@ interface Props {
 const toArabicDigits = (value: number | string): string =>
   String(value).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[Number(d)]);
 
+function snapRangeToStops(value: number, min: number, max: number, step = 0.01): number {
+  const middle = (min + max) / 2;
+  const tolerance = Math.max(step * 0.6, (max - min) * 0.025);
+  if (Math.abs(value - min) <= tolerance) return min;
+  if (Math.abs(value - middle) <= tolerance) return middle;
+  if (Math.abs(value - max) <= tolerance) return max;
+  return value;
+}
 
+function readSavedYouTubeQuality(deck: 'A' | 'B'): string {
+  try {
+    return window.localStorage.getItem(`dj-youtube-last-quality-${deck}`) || 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function formatYouTubeQuality(value: string): string {
+  const quality = String(value || 'auto').toLowerCase();
+  if (quality === 'auto') return 'Auto';
+  if (quality === 'highres') return 'High Res';
+  if (quality.startsWith('hd')) return `${quality.slice(2)}p`;
+  if (quality === 'large') return '480p';
+  if (quality === 'medium') return '360p';
+  if (quality === 'small') return '240p';
+  if (quality === 'tiny') return '144p';
+  return value.toUpperCase();
+}
+
+function getYouTubePlayerErrorMessage(code: number, isArabic: boolean): string {
+  const messages: Record<number, [string, string]> = {
+    2: ['رابط الفيديو غير صالح.', 'The YouTube video ID is invalid.'],
+    5: ['تعذر تشغيل الفيديو في مشغل HTML5.', 'The video could not be played by the HTML5 player.'],
+    100: ['الفيديو محذوف أو خاص أو غير متاح.', 'The video is deleted, private, or unavailable.'],
+    101: ['صاحب الفيديو منع تشغيله داخل التطبيقات الخارجية.', 'The video owner does not allow embedded playback.'],
+    150: ['صاحب الفيديو منع تشغيله داخل التطبيقات الخارجية.', 'The video owner does not allow embedded playback.'],
+    153: ['YouTube رفض المشغل بسبب غياب بيانات تعريف الصفحة (Referer).', 'YouTube rejected the player because the page referrer is missing.'],
+    [-1]: ['تعذر تحميل مشغل YouTube. تحقق من الاتصال أو مانع الإعلانات.', 'The YouTube player failed to load. Check the connection or ad blocker.']
+  };
+  const message = messages[code];
+  return message ? message[isArabic ? 0 : 1] : (isArabic ? `خطأ YouTube رقم ${code}.` : `YouTube player error ${code}.`);
+}
 
 interface YouTubeMetadata {
   videoId: string;
@@ -61,6 +102,7 @@ interface YouTubeSearchItem {
 interface YouTubePlayerApi {
   playVideo: () => void;
   pauseVideo: () => void;
+  unMute: () => void;
   stopVideo: () => void;
   loadVideoById: (videoId: string) => void;
   cueVideoById: (videoId: string) => void;
@@ -118,10 +160,12 @@ interface YouTubeDeckEmbedProps {
   onReady: (player: YouTubePlayerApi) => void;
   onStateChange: (state: number) => void;
   onError: (code: number) => void;
+  onAutoplayBlocked: () => void;
+  onQualityChange: (quality: string) => void;
 }
 
 const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
-  deck, videoId, playRequest, onReady, onStateChange, onError
+  deck, videoId, playRequest, onReady, onStateChange, onError, onAutoplayBlocked, onQualityChange
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YouTubePlayerApi | null>(null);
@@ -133,9 +177,13 @@ const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
   const onReadyRef = useRef(onReady);
   const onStateRef = useRef(onStateChange);
   const onErrorRef = useRef(onError);
+  const onAutoplayBlockedRef = useRef(onAutoplayBlocked);
+  const onQualityChangeRef = useRef(onQualityChange);
   onReadyRef.current = onReady;
   onStateRef.current = onStateChange;
   onErrorRef.current = onError;
+  onAutoplayBlockedRef.current = onAutoplayBlocked;
+  onQualityChangeRef.current = onQualityChange;
 
   useEffect(() => {
     let disposed = false;
@@ -145,7 +193,15 @@ const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
         width: '100%',
         height: '210',
         videoId: videoId || undefined,
-        playerVars: { autoplay: 0, controls: 1, rel: 0, playsinline: 1, origin: window.location.origin },
+        playerVars: {
+          autoplay: 0,
+          controls: 1,
+          rel: 0,
+          playsinline: 1,
+          enablejsapi: 1,
+          fs: 1,
+          origin: window.location.origin
+        },
         events: {
           onReady: (event: any) => {
             playerRef.current = event.target as YouTubePlayerApi;
@@ -160,7 +216,9 @@ const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
             }
           },
           onStateChange: (event: any) => onStateRef.current(Number(event.data)),
-          onError: (event: any) => onErrorRef.current(Number(event.data))
+          onError: (event: any) => onErrorRef.current(Number(event.data)),
+          onAutoplayBlocked: () => onAutoplayBlockedRef.current(),
+          onPlaybackQualityChange: (event: any) => onQualityChangeRef.current(String(event.data || 'auto'))
         }
       });
       playerRef.current = player as YouTubePlayerApi;
@@ -188,8 +246,8 @@ const YouTubeDeckEmbed: React.FC<YouTubeDeckEmbedProps> = ({
   }, [videoId, playRequest]);
 
   return (
-    <div className="w-full overflow-hidden rounded-lg bg-black" style={{ minHeight: 210 }}>
-      <div ref={hostRef} id={`dj-youtube-player-${deck.toLowerCase()}`} className="w-full min-h-[210px]" />
+    <div className="dj-youtube-video-frame w-full overflow-hidden rounded-lg bg-black">
+      <div ref={hostRef} id={`dj-youtube-player-${deck.toLowerCase()}`} className="w-full h-full" />
     </div>
   );
 };
@@ -298,6 +356,9 @@ export const DJMixerScreen: React.FC<Props> = ({
   const [ytPlayingA, setYtPlayingA] = useState(false);
   const [ytPlayingB, setYtPlayingB] = useState(false);
   const [ytPlayRequestA, setYtPlayRequestA] = useState(0);
+  const [ytPlayRequestB, setYtPlayRequestB] = useState(0);
+  const [ytQualityA, setYtQualityA] = useState(() => readSavedYouTubeQuality('A'));
+  const [ytQualityB, setYtQualityB] = useState(() => readSavedYouTubeQuality('B'));
   const [ytPlayerReadyA, setYtPlayerReadyA] = useState(false);
   const [ytPlayerReadyB, setYtPlayerReadyB] = useState(false);
 
@@ -320,7 +381,18 @@ export const DJMixerScreen: React.FC<Props> = ({
   ytVideoIdBRef.current = ytVideoIdB;
   ytQueueRef.current = ytQueue;
 
-  const assignYouTubeToDeck = (deck: 'A' | 'B', item: YouTubeSearchItem) => {
+  const rememberYouTubeQuality = (deck: 'A' | 'B', quality: string) => {
+    const nextQuality = quality || 'auto';
+    if (deck === 'A') setYtQualityA(nextQuality);
+    else setYtQualityB(nextQuality);
+    try {
+      window.localStorage.setItem(`dj-youtube-last-quality-${deck}`, nextQuality);
+    } catch {
+      // Quality display still updates for the current session when storage is unavailable.
+    }
+  };
+
+  const assignYouTubeToDeck = (deck: 'A' | 'B', item: YouTubeSearchItem, playImmediately = true) => {
     onPauseMainPlayer();
     const metadata: YouTubeMetadata = {
       videoId: item.id,
@@ -338,6 +410,7 @@ export const DJMixerScreen: React.FC<Props> = ({
       setYtPlayingA(false);
       setYtMetaA(metadata);
       setYtVideoIdA(item.id);
+      if (playImmediately) setYtPlayRequestA((request) => request + 1);
     } else {
       ytReadyBRef.current = false;
       deckBEngine.pause();
@@ -346,6 +419,7 @@ export const DJMixerScreen: React.FC<Props> = ({
       setYtPlayingB(false);
       setYtMetaB(metadata);
       setYtVideoIdB(item.id);
+      if (playImmediately) setYtPlayRequestB((request) => request + 1);
     }
   };
 
@@ -492,9 +566,9 @@ export const DJMixerScreen: React.FC<Props> = ({
     // Deck A starts after the explicit Start action; Deck B must report CUED before handoff.
     ytReadyARef.current = false;
     ytReadyBRef.current = false;
-    assignYouTubeToDeck('A', queue[0]);
+    assignYouTubeToDeck('A', queue[0], false);
     if (queue[1]) {
-      assignYouTubeToDeck('B', queue[1]);
+      assignYouTubeToDeck('B', queue[1], false);
     } else {
       ytQueuedDecksRef.current.B = false;
       ytPlayerBRef.current?.stopVideo();
@@ -592,7 +666,7 @@ export const DJMixerScreen: React.FC<Props> = ({
       const nextItem = ytQueueRef.current[ytAutoIndexRef.current];
       if (nextItem) {
         ytQueuedDecksRef.current[endedDeck] = true;
-        assignYouTubeToDeck(endedDeck, nextItem);
+        assignYouTubeToDeck(endedDeck, nextItem, false);
         // Only a real IFrame API CUED event can mark this deck ready for the next handoff.
         if (endedDeck === 'A') ytReadyARef.current = false;
         else ytReadyBRef.current = false;
@@ -655,6 +729,12 @@ export const DJMixerScreen: React.FC<Props> = ({
     const timer = window.setInterval(watchTrackEnd, 350);
     return () => window.clearInterval(timer);
   }, [ytAutoDjActive, ytPlayerReadyA, ytPlayerReadyB, ytPlayingA, ytPlayingB, crossfader, volA, volB]);
+
+  const handleYouTubeAutoplayBlocked = (deck: 'A' | 'B') => {
+    setYtSearchError(isRtlAr
+      ? `المتصفح منع التشغيل التلقائي في Deck ${deck}. اضغط زر التشغيل داخل الفيديو أو زر PLAY في الديك.`
+      : `Your browser blocked autoplay in Deck ${deck}. Press the player controls or the deck PLAY button.`);
+  };
 
   const handleYouTubePlayerState = (deck: 'A' | 'B', state: number) => {
     const isPlaying = state === 1;
@@ -799,10 +879,11 @@ export const DJMixerScreen: React.FC<Props> = ({
     value: number
   ) => {
     if (deck === 'A') {
+      const snappedValue = snapRangeToStops(value, -12, 12, 1);
       const next = {
-        bass: band === 'bass' ? value : bassA,
-        mid: band === 'mid' ? value : midA,
-        high: band === 'high' ? value : highA
+        bass: band === 'bass' ? snappedValue : bassA,
+        mid: band === 'mid' ? snappedValue : midA,
+        high: band === 'high' ? snappedValue : highA
       };
       setBassA(next.bass);
       setMidA(next.mid);
@@ -811,10 +892,11 @@ export const DJMixerScreen: React.FC<Props> = ({
       return;
     }
 
+    const snappedValue = snapRangeToStops(value, -12, 12, 1);
     const next = {
-      bass: band === 'bass' ? value : bassB,
-      mid: band === 'mid' ? value : midB,
-      high: band === 'high' ? value : highB
+      bass: band === 'bass' ? snappedValue : bassB,
+      mid: band === 'mid' ? snappedValue : midB,
+      high: band === 'high' ? snappedValue : highB
     };
     setBassB(next.bass);
     setMidB(next.mid);
@@ -881,9 +963,14 @@ export const DJMixerScreen: React.FC<Props> = ({
           setYtPlayingA(false);
           setPlayingA(false);
         } else if (ytPlayerARef.current) {
+          ytPlayerARef.current.unMute();
+          ytPlayerARef.current.setVolume(getYouTubeDeckTargetVolume('A'));
           ytPlayerARef.current.playVideo();
           setYtPlayingA(true);
           setPlayingA(true);
+        } else {
+          setYtPlayRequestA((request) => request + 1);
+          setYtSearchError(isRtlAr ? 'جارٍ تجهيز مشغل Deck A...' : 'Preparing Deck A player...');
         }
         return;
       }
@@ -909,9 +996,14 @@ export const DJMixerScreen: React.FC<Props> = ({
           setYtPlayingB(false);
           setPlayingB(false);
         } else if (ytPlayerBRef.current) {
+          ytPlayerBRef.current.unMute();
+          ytPlayerBRef.current.setVolume(getYouTubeDeckTargetVolume('B'));
           ytPlayerBRef.current.playVideo();
           setYtPlayingB(true);
           setPlayingB(true);
+        } else {
+          setYtPlayRequestB((request) => request + 1);
+          setYtSearchError(isRtlAr ? 'جارٍ تجهيز مشغل Deck B...' : 'Preparing Deck B player...');
         }
         return;
       }
@@ -1125,8 +1217,14 @@ export const DJMixerScreen: React.FC<Props> = ({
               player.setVolume(Math.round(volA * gain * 100));
             }}
             onStateChange={(state) => handleYouTubePlayerState('A', state)}
-            onError={(code) => setYtSearchError(isRtlAr ? ('تعذر تشغيل فيديو Deck A (رمز ' + code + ').') : ('Deck A YouTube player error (' + code + ').'))} />
+            onError={(code) => setYtSearchError(getYouTubePlayerErrorMessage(code, isRtlAr))}
+            onAutoplayBlocked={() => handleYouTubeAutoplayBlocked('A')}
+            onQualityChange={(quality) => rememberYouTubeQuality('A', quality)} />
           {ytMetaA ? <div className="mt-1 truncate text-[10px] font-bold text-cyan-200">{ytMetaA.title} · {ytMetaA.authorName}</div> : <div className="mt-1 text-[10px] text-slate-500">{isRtlAr ? 'اختر نتيجة من البحث لتحميل Deck A.' : 'Choose a search result above to load Deck A.'}</div>}
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-400">
+            <span>{isRtlAr ? 'الجودة الحالية' : 'Current quality'}: {formatYouTubeQuality(ytQualityA)}</span>
+            <span>{isRtlAr ? 'لتغييرها: ⚙ داخل الفيديو ← الجودة' : 'Change via ⚙ in the video → Quality'}</span>
+          </div>}
         </div>
         {/* Deck A Jog Wheel + Pitch/Tempo Fader */}
         <div className="flex items-center justify-around gap-3 py-1 flex-1 min-h-[140px]">
@@ -1173,7 +1271,7 @@ export const DJMixerScreen: React.FC<Props> = ({
               value={speedA}
               disabled={Boolean(ytVideoIdA)}
               onChange={(e) => {
-                const v = Number(e.target.value);
+                const v = snapRangeToStops(Number(e.target.value), 0.5, 1.5, 0.01);
                 setSpeedA(v);
                 deckAEngine.setPitch(v);
               }}
@@ -1273,27 +1371,27 @@ export const DJMixerScreen: React.FC<Props> = ({
         {/* Deck A 3-Band EQ + Channel Volume */}
         <div className="grid grid-cols-4 gap-2 bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 shrink-0">
           {[
-            { label: isRtlAr ? 'باص' : 'BASS', val: bassA, set: (v: number) => updateDeckChannelEq('A', 'bass', v), unit: 'dB' },
-            { label: isRtlAr ? 'ميد' : 'MID', val: midA, set: (v: number) => updateDeckChannelEq('A', 'mid', v), unit: 'dB' },
-            { label: isRtlAr ? 'تريبل' : 'HIGH', val: highA, set: (v: number) => updateDeckChannelEq('A', 'high', v), unit: 'dB' },
-            { label: isRtlAr ? 'الصوت' : 'GAIN', val: Math.round(volA * 100), set: (v: number) => setVolA(v / 100), min: 0, max: 100, unit: '%' }
+            { label: isRtlAr ? 'باص' : 'BASS', val: bassA, set: (v: number) => updateDeckChannelEq('A', 'bass', v), unit: 'dB', disabled: Boolean(ytVideoIdA) },
+            { label: isRtlAr ? 'ميد' : 'MID', val: midA, set: (v: number) => updateDeckChannelEq('A', 'mid', v), unit: 'dB', disabled: Boolean(ytVideoIdA) },
+            { label: isRtlAr ? 'تريبل' : 'HIGH', val: highA, set: (v: number) => updateDeckChannelEq('A', 'high', v), unit: 'dB', disabled: Boolean(ytVideoIdA) },
+            { label: isRtlAr ? 'الصوت' : 'GAIN', val: Math.round(volA * 100), set: (v: number) => setVolA(v / 100), min: 0, max: 100, unit: '%', disabled: false }
           ].map((ctrl) => (
-            <div key={ctrl.label} className="flex flex-col items-center gap-1">
-              <div className="flex items-center justify-between w-full px-0.5">
-                <span className="text-[10px] font-extrabold text-slate-300">{ctrl.label}</span>
-                <span className="text-[10px] font-mono font-bold text-cyan-300">
-                  {ctrl.val > 0 && ctrl.unit === 'dB' ? `+${ctrl.val}` : ctrl.val}
-                </span>
-              </div>
+            <div key={ctrl.label} className="flex flex-col items-center gap-1 min-w-0">
+              <span className="text-[10px] font-extrabold text-slate-300">{ctrl.label}</span>
+              <span className="text-[11px] font-mono font-bold text-cyan-300">
+                {ctrl.val > 0 && ctrl.unit === 'dB' ? `+${ctrl.val}` : ctrl.val}{ctrl.unit === 'dB' ? ' dB' : '%'}
+              </span>
               <input
                 type="range"
                 min={ctrl.min ?? -12}
                 max={ctrl.max ?? 12}
                 step={1}
                 value={ctrl.val}
+                disabled={ctrl.disabled}
                 onDoubleClick={() => ctrl.set(ctrl.unit === '%' ? 100 : 0)}
-                onChange={(e) => ctrl.set(Number(e.target.value))}
-                className="w-full accent-cyan-400 h-2 cursor-pointer"
+                onChange={(e) => ctrl.set(snapRangeToStops(Number(e.target.value), ctrl.min ?? -12, ctrl.max ?? 12, 1))}
+                className="dj-range-vertical accent-cyan-400"
+                title={ctrl.unit === 'dB' ? 'Maximum +12 dB • Center 0 dB • Minimum -12 dB' : 'Maximum 100% • Center 50% • Minimum 0%'}
               />
             </div>
           ))}
@@ -1358,7 +1456,7 @@ export const DJMixerScreen: React.FC<Props> = ({
             max={1}
             step={0.02}
             value={crossfader}
-            onChange={(e) => setCrossfader(Number(e.target.value))}
+            onChange={(e) => setCrossfader(snapRangeToStops(Number(e.target.value), -1, 1, 0.02))}
             className="w-full accent-purple-500 h-2.5 cursor-pointer"
           />
         </div>
@@ -1399,9 +1497,12 @@ export const DJMixerScreen: React.FC<Props> = ({
           </div>
 
           {/* 10-Band Master EQ Sliders */}
-          <div className="grid grid-cols-10 gap-1 items-center">
+          <div className="grid grid-cols-10 gap-1 items-end justify-items-center py-1">
             {masterEqBands.map((dbVal, idx) => (
-              <div key={eqFreqLabels[idx]} className="flex flex-col items-center">
+              <div key={eqFreqLabels[idx]} className="flex flex-col items-center justify-end gap-1 min-w-0">
+                <span className="text-[8px] font-mono font-bold text-purple-300">
+                  {dbVal > 0 ? `+${dbVal}` : dbVal}
+                </span>
                 <input
                   type="range"
                   min={-12}
@@ -1410,20 +1511,27 @@ export const DJMixerScreen: React.FC<Props> = ({
                   value={dbVal}
                   onChange={(e) => {
                     const next = [...masterEqBands];
-                    next[idx] = Number(e.target.value);
+                    next[idx] = snapRangeToStops(Number(e.target.value), -12, 12, 1);
                     setMasterEqBands(next);
                     mainAudioEngine.applyCustomBands(next);
                   }}
-                  className="w-full accent-purple-400 h-1.5 cursor-pointer"
-                  title={`${eqFreqLabels[idx]}Hz: ${dbVal > 0 ? `+${dbVal}` : dbVal} dB`}
+                  className="dj-range-vertical dj-range-master accent-purple-400"
+                  title={`${eqFreqLabels[idx]}Hz • +12 dB max / 0 dB center / -12 dB min • Current: ${dbVal} dB`}
                 />
-                <span className="text-[9px] text-slate-300 font-mono mt-1">
+                <span className="text-[9px] text-slate-300 font-mono">
                   {eqFreqLabels[idx]}
                 </span>
               </div>
             ))}
           </div>
 
+          {(ytVideoIdA || ytVideoIdB) && (
+            <div className="rounded-md border border-amber-500/30 bg-amber-950/20 px-2 py-1.5 text-[10px] leading-relaxed text-amber-200">
+              {isRtlAr
+                ? 'ملاحظة: صوت YouTube يخرج من المشغل الرسمي مباشرة؛ مؤثرات Echo وReverb وEQ تعمل على الملفات الصوتية المحلية فقط. مستوى الصوت والكروس فيدر يظلان فعالين على YouTube.'
+                : 'Note: YouTube audio comes directly from its official player. Echo, Reverb and EQ process local audio tracks only; deck gain and crossfader still control YouTube.'}
+            </div>
+          )}
           {/* FX Depth Row */}
           <div className="flex items-center gap-2 pt-1 border-t border-slate-800/80">
             <span className="text-[10px] font-extrabold text-slate-300 shrink-0">
@@ -1436,7 +1544,7 @@ export const DJMixerScreen: React.FC<Props> = ({
               step={0.05}
               value={fxWet}
               onChange={(e) => {
-                const amt = Number(e.target.value);
+                const amt = snapRangeToStops(Number(e.target.value), 0, 1, 0.05);
                 setFxWet(amt);
                 deckAEngine.setFxAmount(amt);
                 deckBEngine.setFxAmount(amt);
@@ -1538,7 +1646,7 @@ export const DJMixerScreen: React.FC<Props> = ({
         </div>
 
         <div className="shrink-0 rounded-xl border border-pink-500/30 bg-slate-950/90 p-2">
-          <YouTubeDeckEmbed deck="B" videoId={ytVideoIdB} playRequest={0}
+          <YouTubeDeckEmbed deck="B" videoId={ytVideoIdB} playRequest={ytPlayRequestB}
             onReady={(player) => {
               ytPlayerBRef.current = player;
               setYtPlayerReadyB(true);
@@ -1546,8 +1654,14 @@ export const DJMixerScreen: React.FC<Props> = ({
               player.setVolume(Math.round(volB * gain * 100));
             }}
             onStateChange={(state) => handleYouTubePlayerState('B', state)}
-            onError={(code) => setYtSearchError(isRtlAr ? ('تعذر تشغيل فيديو Deck B (رمز ' + code + ').') : ('Deck B YouTube player error (' + code + ').'))} />
+            onError={(code) => setYtSearchError(getYouTubePlayerErrorMessage(code, isRtlAr))}
+            onAutoplayBlocked={() => handleYouTubeAutoplayBlocked('B')}
+            onQualityChange={(quality) => rememberYouTubeQuality('B', quality)} />
           {ytMetaB ? <div className="mt-1 truncate text-[10px] font-bold text-pink-200">{ytMetaB.title} · {ytMetaB.authorName}</div> : <div className="mt-1 text-[10px] text-slate-500">{isRtlAr ? 'اختر نتيجة من البحث لتحميل Deck B.' : 'Choose a search result above to load Deck B.'}</div>}
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-400">
+            <span>{isRtlAr ? 'الجودة الحالية' : 'Current quality'}: {formatYouTubeQuality(ytQualityB)}</span>
+            <span>{isRtlAr ? 'لتغييرها: ⚙ داخل الفيديو ← الجودة' : 'Change via ⚙ in the video → Quality'}</span>
+          </div>}
         </div>
         {/* Deck B Jog Wheel + Pitch/Tempo Fader */}
         <div className="flex items-center justify-around gap-3 py-1 flex-1 min-h-[140px]">
@@ -1594,7 +1708,7 @@ export const DJMixerScreen: React.FC<Props> = ({
               value={speedB}
               disabled={Boolean(ytVideoIdB)}
               onChange={(e) => {
-                const v = Number(e.target.value);
+                const v = snapRangeToStops(Number(e.target.value), 0.5, 1.5, 0.01);
                 setSpeedB(v);
                 deckBEngine.setPitch(v);
               }}
@@ -1694,27 +1808,27 @@ export const DJMixerScreen: React.FC<Props> = ({
         {/* Deck B 3-Band EQ + Channel Volume */}
         <div className="grid grid-cols-4 gap-2 bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 shrink-0">
           {[
-            { label: isRtlAr ? 'باص' : 'BASS', val: bassB, set: (v: number) => updateDeckChannelEq('B', 'bass', v), unit: 'dB' },
-            { label: isRtlAr ? 'ميد' : 'MID', val: midB, set: (v: number) => updateDeckChannelEq('B', 'mid', v), unit: 'dB' },
-            { label: isRtlAr ? 'تريبل' : 'HIGH', val: highB, set: (v: number) => updateDeckChannelEq('B', 'high', v), unit: 'dB' },
-            { label: isRtlAr ? 'الصوت' : 'GAIN', val: Math.round(volB * 100), set: (v: number) => setVolB(v / 100), min: 0, max: 100, unit: '%' }
+            { label: isRtlAr ? 'باص' : 'BASS', val: bassB, set: (v: number) => updateDeckChannelEq('B', 'bass', v), unit: 'dB', disabled: Boolean(ytVideoIdB) },
+            { label: isRtlAr ? 'ميد' : 'MID', val: midB, set: (v: number) => updateDeckChannelEq('B', 'mid', v), unit: 'dB', disabled: Boolean(ytVideoIdB) },
+            { label: isRtlAr ? 'تريبل' : 'HIGH', val: highB, set: (v: number) => updateDeckChannelEq('B', 'high', v), unit: 'dB', disabled: Boolean(ytVideoIdB) },
+            { label: isRtlAr ? 'الصوت' : 'GAIN', val: Math.round(volB * 100), set: (v: number) => setVolB(v / 100), min: 0, max: 100, unit: '%', disabled: false }
           ].map((ctrl) => (
-            <div key={ctrl.label} className="flex flex-col items-center gap-1">
-              <div className="flex items-center justify-between w-full px-0.5">
-                <span className="text-[10px] font-extrabold text-slate-300">{ctrl.label}</span>
-                <span className="text-[10px] font-mono font-bold text-pink-300">
-                  {ctrl.val > 0 && ctrl.unit === 'dB' ? `+${ctrl.val}` : ctrl.val}
-                </span>
-              </div>
+            <div key={ctrl.label} className="flex flex-col items-center gap-1 min-w-0">
+              <span className="text-[10px] font-extrabold text-slate-300">{ctrl.label}</span>
+              <span className="text-[11px] font-mono font-bold text-pink-300">
+                {ctrl.val > 0 && ctrl.unit === 'dB' ? `+${ctrl.val}` : ctrl.val}{ctrl.unit === 'dB' ? ' dB' : '%'}
+              </span>
               <input
                 type="range"
                 min={ctrl.min ?? -12}
                 max={ctrl.max ?? 12}
                 step={1}
                 value={ctrl.val}
+                disabled={ctrl.disabled}
                 onDoubleClick={() => ctrl.set(ctrl.unit === '%' ? 100 : 0)}
-                onChange={(e) => ctrl.set(Number(e.target.value))}
-                className="w-full accent-pink-400 h-2 cursor-pointer"
+                onChange={(e) => ctrl.set(snapRangeToStops(Number(e.target.value), ctrl.min ?? -12, ctrl.max ?? 12, 1))}
+                className="dj-range-vertical accent-pink-400"
+                title={ctrl.unit === 'dB' ? 'Maximum +12 dB • Center 0 dB • Minimum -12 dB' : 'Maximum 100% • Center 50% • Minimum 0%'}
               />
             </div>
           ))}
