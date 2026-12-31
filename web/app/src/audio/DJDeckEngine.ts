@@ -399,6 +399,13 @@ export class DJDeckEngine {
       }
 
       const context = this.ensureContext();
+      this.lastPlaybackError = null;
+      this.enforcePitchPreservation();
+      this.applyPitchAndEffect();
+
+      // Start the media element synchronously from the user's PLAY gesture,
+      // then finish resuming the Web Audio graph before reporting success.
+      const mediaPlayPromise = this.audioElement.play();
       if (context.state === 'suspended') {
         await context.resume();
       }
@@ -406,10 +413,7 @@ export class DJDeckEngine {
         throw new Error(`The audio engine is ${context.state}.`);
       }
 
-      this.lastPlaybackError = null;
-      this.enforcePitchPreservation();
-      this.applyPitchAndEffect();
-      await this.audioElement.play();
+      await mediaPlayPromise;
       return !this.audioElement.paused;
     } catch (error) {
       this.isPlaying = false;
