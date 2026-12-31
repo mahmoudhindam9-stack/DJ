@@ -387,10 +387,28 @@ export const DJMixerScreen: React.FC<Props> = ({
     setYtSearchError('');
     setYtResults([]);
     const directVideoId = extractYouTubeVideoId(query);
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    let directFallbackItem: YouTubeSearchItem | null = null;
+
     try {
       let items: YouTubeSearchItem[] = [];
       if (directVideoId) {
+        // Show the pasted video immediately; replace it with full metadata if
+        // the official metadata endpoint responds.
+        directFallbackItem = {
+          id: directVideoId,
+          title: isRtlAr ? 'جارٍ جلب معلومات الفيديو...' : 'Loading YouTube video details...',
+          channel: isRtlAr ? 'رابط YouTube' : 'YouTube link',
+          thumbnail: `https://i.ytimg.com/vi/${directVideoId}/hqdefault.jpg`,
+          publishedAt: '',
+          duration: ''
+        };
+        setYtResults([directFallbackItem]);
+        setYtSearchError(isRtlAr ? 'تم التعرف على رابط الفيديو. جارٍ جلب عنوانه ومعلوماته...' : 'Video link recognized. Loading its title and details...');
+
         const response = await fetch('/api/youtube/resolve?id=' + encodeURIComponent(directVideoId), {
+          signal: controller.signal,
           headers: { Accept: 'application/json' }
         });
         const payload = await response.json().catch(() => null) as {
@@ -402,6 +420,7 @@ export const DJMixerScreen: React.FC<Props> = ({
         items = [payload.item];
       } else {
         const response = await fetch('/api/youtube/search?q=' + encodeURIComponent(query.slice(0, 120)), {
+          signal: controller.signal,
           headers: { Accept: 'application/json' }
         });
         const payload = await response.json().catch(() => null) as {
@@ -422,23 +441,20 @@ export const DJMixerScreen: React.FC<Props> = ({
           : `Found ${items.length} result(s). Choose Load A or Load B.`);
       }
     } catch (error) {
-      const rawMessage = error instanceof Error ? error.message : 'YouTube search failed.';
+      const rawMessage = error instanceof Error
+        ? (error.name === 'AbortError' ? 'YouTube request timed out after 15 seconds.' : error.message)
+        : 'YouTube search failed.';
       const missingApiKey = !directVideoId && /YOUTUBE_API_KEY|not configured/i.test(rawMessage);
 
-      if (directVideoId) {
-        // Preserve a valid pasted link as a selectable deck result when
-        // YouTube metadata services are temporarily unavailable.
+      if (directFallbackItem) {
         setYtResults([{
-          id: directVideoId,
-          title: isRtlAr ? 'فيديو YouTube — تعذر جلب العنوان' : 'YouTube video — title unavailable',
-          channel: isRtlAr ? 'يمكن تشغيل الرابط مباشرة' : 'Direct video link',
-          thumbnail: `https://i.ytimg.com/vi/${directVideoId}/hqdefault.jpg`,
-          publishedAt: '',
-          duration: ''
+          ...directFallbackItem,
+          title: isRtlAr ? 'فيديو YouTube — العنوان غير متاح' : 'YouTube video — title unavailable',
+          channel: isRtlAr ? 'يمكن تجربة التشغيل المباشر' : 'Try direct playback'
         }]);
         setYtSearchError(isRtlAr
-          ? 'تعذر جلب معلومات الفيديو من YouTube، لكن تم تجهيز الرابط. جرّب Load A أو Load B.'
-          : 'YouTube metadata could not be retrieved, but the video link is ready. Try Load A or Load B.');
+          ? 'تم التعرف على الرابط، لكن تعذر جلب معلومات الفيديو. يمكنك تجربة Load A أو Load B، وستظهر أي مشكلة تشغيل هنا.'
+          : 'The link was recognized, but video details could not be loaded. Try Load A or Load B; any playback problem will be shown here.');
       } else {
         setYtSearchError(missingApiKey
           ? (isRtlAr
@@ -447,6 +463,7 @@ export const DJMixerScreen: React.FC<Props> = ({
           : rawMessage);
       }
     } finally {
+      window.clearTimeout(timeout);
       setYtSearchLoading(false);
     }
   };
