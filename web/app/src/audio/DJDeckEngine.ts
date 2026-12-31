@@ -83,6 +83,7 @@ export class DJDeckEngine {
   public currentBpm: number | null = null;
   public bpmConfidence = 0;
   public currentTrack: AudioItem | null = null;
+  public lastPlaybackError: string | null = null;
   public pitch = 1.0;
   public cuePositionMs = 0;
   public loopBeats = 0;
@@ -141,14 +142,31 @@ export class DJDeckEngine {
       if (fallbacks && this.fallbackIndex < fallbacks.length) {
         const nextUri = fallbacks[this.fallbackIndex++];
         if (nextUri) {
+          this.lastPlaybackError = null;
           console.warn(`DJ Deck ${this.deckName} stream failed; failing over to backup stream:`, nextUri);
           this.audioElement.src = nextUri;
           this.audioElement.load();
           this.enforcePitchPreservation();
           this.applyPitchAndEffect();
-          void this.audioElement.play().catch(() => {});
+          void this.audioElement.play().catch((error) => {
+            this.lastPlaybackError = error instanceof Error ? error.message : 'Backup audio stream could not start.';
+            this.isPlaying = false;
+            this.notify();
+          });
+          return;
         }
       }
+
+      const code = this.audioElement.error?.code;
+      const messages: Record<number, string> = {
+        1: 'Audio playback was aborted.',
+        2: 'The audio stream could not be reached.',
+        3: 'The audio stream could not be decoded.',
+        4: 'The audio format or stream URL is not supported.'
+      };
+      this.lastPlaybackError = code ? (messages[code] || `Audio playback failed (media error ${code}).`) : 'The audio stream failed to load.';
+      this.isPlaying = false;
+      this.notify();
     });
     this.audioElement.addEventListener('timeupdate', () => this.notify());
     this.audioElement.addEventListener('durationchange', () => this.notify());
@@ -364,6 +382,7 @@ export class DJDeckEngine {
     this.loopStartMs = 0;
     this.loopEndMs = 0;
     this.currentTrack = track;
+    this.lastPlaybackError = null;
     this.fallbackIndex = 0;
     this.audioElement.src = track.uri;
     this.audioElement.load();
@@ -373,21 +392,31 @@ export class DJDeckEngine {
     this.notify();
   }
 
-  async play() {
-    const context = this.ensureContext();
-    if (context.state === 'suspended') {
-      try {
-        await context.resume();
-      } catch (error) {
-        console.warn('Could not resume DJ deck audio context:', error);
-      }
-    }
-    this.enforcePitchPreservation();
-    this.applyPitchAndEffect();
+  async play(): Promise<boolean> {
     try {
+      if (!this.currentTrack?.uri) {
+        throw new Error('No playable audio URL is loaded in this deck.');
+      }
+
+      const context = this.ensureContext();
+      if (context.state === 'suspended') {
+        await context.resume();
+      }
+      if (context.state !== 'running') {
+        throw new Error(`The audio engine is ${context.state}.`);
+      }
+
+      this.lastPlaybackError = null;
+      this.enforcePitchPreservation();
+      this.applyPitchAndEffect();
       await this.audioElement.play();
+      return !this.audioElement.paused;
     } catch (error) {
-      console.warn('Deck play was blocked or the track could not be decoded:', error);
+      this.isPlaying = false;
+      this.lastPlaybackError = error instanceof Error ? error.message : 'The audio stream could not start.';
+      console.warn(`DJ Deck ${this.deckName} could not play the selected track:`, error);
+      this.notify();
+      return false;
     }
   }
 
