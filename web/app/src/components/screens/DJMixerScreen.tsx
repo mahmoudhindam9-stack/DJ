@@ -452,7 +452,7 @@ export const DJMixerScreen: React.FC<Props> = ({
       : `Video and matched audio loaded into Deck ${deck}. Audio is now routed through the DSP effects.`);
   };
 
-  const assignYouTubeToDeck = (deck: 'A' | 'B', item: YouTubeSearchItem) => {
+  const assignYouTubeToDeck = (deck: 'A' | 'B', item: YouTubeSearchItem, playImmediately = true) => {
     onPauseMainPlayer();
     const metadata: YouTubeMetadata = {
       videoId: item.id,
@@ -470,7 +470,7 @@ export const DJMixerScreen: React.FC<Props> = ({
       setYtPlayingA(false);
       setYtMetaA(metadata);
       setYtVideoIdA(item.id);
-      setYtPlayRequestA((request) => request + 1);
+      if (playImmediately) setYtPlayRequestA((request) => request + 1);
     } else {
       ytReadyBRef.current = false;
       deckBEngine.pause();
@@ -479,7 +479,7 @@ export const DJMixerScreen: React.FC<Props> = ({
       setYtPlayingB(false);
       setYtMetaB(metadata);
       setYtVideoIdB(item.id);
-      setYtPlayRequestB((request) => request + 1);
+      if (playImmediately) setYtPlayRequestB((request) => request + 1);
     }
   };
 
@@ -581,9 +581,9 @@ export const DJMixerScreen: React.FC<Props> = ({
     // Deck A starts after the explicit Start action; Deck B must report CUED before handoff.
     ytReadyARef.current = false;
     ytReadyBRef.current = false;
-    assignYouTubeToDeck('A', queue[0]);
+    assignYouTubeToDeck('A', queue[0], false);
     if (queue[1]) {
-      assignYouTubeToDeck('B', queue[1]);
+      assignYouTubeToDeck('B', queue[1], false);
     } else {
       ytQueuedDecksRef.current.B = false;
       ytPlayerBRef.current?.stopVideo();
@@ -624,6 +624,18 @@ export const DJMixerScreen: React.FC<Props> = ({
       return;
     }
     onPauseMainPlayer();
+    if (pairedAudioA) {
+      ytPlayerARef.current.mute();
+      void deckAEngine.play();
+    } else {
+      ytPlayerARef.current.unMute();
+    }
+    if (pairedAudioB) {
+      ytPlayerBRef.current.mute();
+      void deckBEngine.play();
+    } else {
+      ytPlayerBRef.current.unMute();
+    }
     ytPlayerARef.current.playVideo();
     ytPlayerBRef.current.playVideo();
   };
@@ -681,7 +693,7 @@ export const DJMixerScreen: React.FC<Props> = ({
       const nextItem = ytQueueRef.current[ytAutoIndexRef.current];
       if (nextItem) {
         ytQueuedDecksRef.current[endedDeck] = true;
-        assignYouTubeToDeck(endedDeck, nextItem);
+        assignYouTubeToDeck(endedDeck, nextItem, false);
         // Only a real IFrame API CUED event can mark this deck ready for the next handoff.
         if (endedDeck === 'A') ytReadyARef.current = false;
         else ytReadyBRef.current = false;
