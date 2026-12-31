@@ -2029,7 +2029,6 @@ async function handleApi(req, res) {
           order: 'relevance',
           videoEmbeddable: 'true',
           safeSearch: 'moderate',
-          regionCode: 'SS',
           q: query,
           key: apiKey
         }).toString();
@@ -2049,11 +2048,44 @@ async function handleApi(req, res) {
           id: String(item.id?.videoId || ''),
           title: String(item.snippet?.title || ''),
           channel: String(item.snippet?.channelTitle || ''),
-          thumbnail: String(item.snippet?.thumbnails?.medium?.url || item.snippet?.thumbnails?.default?.url || ''),
-          publishedAt: String(item.snippet?.publishedAt || '')
+          thumbnail: String(item.snippet?.thumbnails?.high?.url || item.snippet?.thumbnails?.medium?.url || item.snippet?.thumbnails?.default?.url || ''),
+          publishedAt: String(item.snippet?.publishedAt || ''),
+          description: String(item.snippet?.description || '')
         })).filter((item) => /^[A-Za-z0-9_-]{11}$/.test(item.id));
 
-        sendJson(res, 200, { ok: true, items });
+        // Fetch optional duration and view-count metadata using the official API.
+        // A metadata failure must not discard otherwise valid search results.
+        let enrichedItems = items;
+        if (items.length > 0) {
+          try {
+            const detailsEndpoint = new URL('https://youtube.googleapis.com/youtube/v3/videos');
+            detailsEndpoint.search = new URLSearchParams({
+              part: 'contentDetails,statistics',
+              id: items.map((item) => item.id).join(','),
+              key: apiKey
+            }).toString();
+            const detailsRes = await fetch(detailsEndpoint, {
+              signal: controller.signal,
+              headers: { Accept: 'application/json' }
+            });
+            const detailsData = await detailsRes.json().catch(() => ({}));
+            if (detailsRes.ok && Array.isArray(detailsData.items)) {
+              const byId = new Map(detailsData.items.map((item) => [String(item.id || ''), item]));
+              enrichedItems = items.map((item) => {
+                const details = byId.get(item.id);
+                return {
+                  ...item,
+                  duration: String(details?.contentDetails?.duration || ''),
+                  viewCount: String(details?.statistics?.viewCount || '')
+                };
+              });
+            }
+          } catch {
+            // Keep the basic title/channel/thumbnail results available.
+          }
+        }
+
+        sendJson(res, 200, { ok: true, items: enrichedItems });
       } catch (error) {
         sendJson(res, 502, { ok: false, error: error?.name === 'AbortError' ? 'YouTube search timed out.' : (error?.message || 'YouTube search request failed.') });
       } finally {
