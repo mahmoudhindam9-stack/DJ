@@ -878,6 +878,23 @@ export const DJMixerScreen: React.FC<Props> = ({
     return () => window.clearInterval(timer);
   }, [ytVideoIdA, ytVideoIdB, pairedAudioA, pairedAudioB]);
 
+  // Apply the selected DSP profile to tracks that were already loaded before
+  // this mixer screen mounted.
+  useEffect(() => {
+    if (deckAEngine.currentTrack) {
+      deckAEngine.setEffect(activeFx);
+      deckAEngine.setFxAmount(fxWet);
+      deckAEngine.setChannelEq(bassA, midA, highA);
+    }
+    if (deckBEngine.currentTrack) {
+      deckBEngine.setEffect(activeFx);
+      deckBEngine.setFxAmount(fxWet);
+      deckBEngine.setChannelEq(bassB, midB, highB);
+    }
+    // These are the console's initial values; individual controls apply later changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Apply crossfader law to Deck A & Deck B
   useEffect(() => {
     const gainA = crossfader <= 0 ? 1 : Math.max(0, 1 - crossfader);
@@ -1488,7 +1505,7 @@ export const DJMixerScreen: React.FC<Props> = ({
             { label: isRtlAr ? 'باص' : 'BASS', val: bassA, set: (v: number) => updateDeckChannelEq('A', 'bass', v), unit: 'dB', disabled: !deckAHasDspAudio },
             { label: isRtlAr ? 'ميد' : 'MID', val: midA, set: (v: number) => updateDeckChannelEq('A', 'mid', v), unit: 'dB', disabled: !deckAHasDspAudio },
             { label: isRtlAr ? 'تريبل' : 'HIGH', val: highA, set: (v: number) => updateDeckChannelEq('A', 'high', v), unit: 'dB', disabled: !deckAHasDspAudio },
-            { label: isRtlAr ? 'الصوت' : 'GAIN', val: Math.round(volA * 100), set: (v: number) => setVolA(v / 100), min: 0, max: 100, unit: '%' }
+            { label: isRtlAr ? 'الصوت' : 'GAIN', val: Math.round(volA * 100), set: (v: number) => setVolA(v / 100), min: 0, max: 100, unit: '%', disabled: false }
           ].map((ctrl) => (
             <div key={ctrl.label} className="flex flex-col items-center gap-1">
               <div className="flex items-center justify-between w-full px-0.5">
@@ -1927,7 +1944,7 @@ export const DJMixerScreen: React.FC<Props> = ({
             { label: isRtlAr ? 'باص' : 'BASS', val: bassB, set: (v: number) => updateDeckChannelEq('B', 'bass', v), unit: 'dB', disabled: !deckBHasDspAudio },
             { label: isRtlAr ? 'ميد' : 'MID', val: midB, set: (v: number) => updateDeckChannelEq('B', 'mid', v), unit: 'dB', disabled: !deckBHasDspAudio },
             { label: isRtlAr ? 'تريبل' : 'HIGH', val: highB, set: (v: number) => updateDeckChannelEq('B', 'high', v), unit: 'dB', disabled: !deckBHasDspAudio },
-            { label: isRtlAr ? 'الصوت' : 'GAIN', val: Math.round(volB * 100), set: (v: number) => setVolB(v / 100), min: 0, max: 100, unit: '%' }
+            { label: isRtlAr ? 'الصوت' : 'GAIN', val: Math.round(volB * 100), set: (v: number) => setVolB(v / 100), min: 0, max: 100, unit: '%', disabled: false }
           ].map((ctrl) => (
             <div key={ctrl.label} className="flex flex-col items-center gap-1">
               <div className="flex items-center justify-between w-full px-0.5">
