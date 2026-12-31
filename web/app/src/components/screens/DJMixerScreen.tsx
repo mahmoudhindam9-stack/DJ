@@ -1354,7 +1354,7 @@ export const DJMixerScreen: React.FC<Props> = ({
                 {isRtlAr ? 'السرعة' : 'TEMPO'}
               </span>
               <button
-                disabled={Boolean(ytVideoIdA)}
+                disabled={Boolean(ytVideoIdA && !pairedAudioA)}
                 onClick={() => {
                   setSpeedA(1);
                   deckAEngine.setPitch(1);
@@ -1371,9 +1371,9 @@ export const DJMixerScreen: React.FC<Props> = ({
               max={1.5}
               step={0.01}
               value={speedA}
-              disabled={Boolean(ytVideoIdA)}
+              disabled={Boolean(ytVideoIdA && !pairedAudioA)}
               onChange={(e) => {
-                const v = Number(e.target.value);
+                const v = snapRangeToStops(Number(e.target.value), 0.5, 1.5, 0.01);
                 setSpeedA(v);
                 deckAEngine.setPitch(v);
               }}
@@ -1491,9 +1491,11 @@ export const DJMixerScreen: React.FC<Props> = ({
                 max={ctrl.max ?? 12}
                 step={1}
                 value={ctrl.val}
+                disabled={ctrl.disabled}
                 onDoubleClick={() => ctrl.set(ctrl.unit === '%' ? 100 : 0)}
-                onChange={(e) => ctrl.set(Number(e.target.value))}
-                className="w-full accent-cyan-400 h-2 cursor-pointer"
+                onChange={(e) => ctrl.set(snapRangeToStops(Number(e.target.value), ctrl.min ?? -12, ctrl.max ?? 12, 1))}
+                className="dj-range-vertical accent-cyan-400"
+                title={ctrl.unit === 'dB' ? 'Maximum +12 dB • Center 0 dB • Minimum -12 dB' : 'Maximum 100% • Center 50% • Minimum 0%'} 
               />
             </div>
           ))}
@@ -1558,7 +1560,7 @@ export const DJMixerScreen: React.FC<Props> = ({
             max={1}
             step={0.02}
             value={crossfader}
-            onChange={(e) => setCrossfader(Number(e.target.value))}
+            onChange={(e) => setCrossfader(snapRangeToStops(Number(e.target.value), -1, 1, 0.02))}
             className="w-full accent-purple-500 h-2.5 cursor-pointer"
           />
         </div>
@@ -1583,10 +1585,12 @@ export const DJMixerScreen: React.FC<Props> = ({
                   key={fx.id}
                   onClick={() => {
                     setActiveFx(fx.id);
-                    deckAEngine.setEffect(fx.id);
-                    deckBEngine.setEffect(fx.id);
+                    if (deckAHasDspAudio) deckAEngine.setEffect(fx.id);
+                    if (deckBHasDspAudio) deckBEngine.setEffect(fx.id);
                   }}
-                  className={`px-2 py-1 rounded-md text-[10px] font-extrabold transition ${
+                  disabled={!hasDspAudio}
+                  title={!hasDspAudio ? (isRtlAr ? 'حمّل ملفًا صوتيًا أو نسخة Audius مطابقة لتفعيل المؤثرات' : 'Load local or matched Audius audio to enable DSP effects') : fx.label}
+                  className={`px-2 py-1 rounded-md text-[10px] font-extrabold transition disabled:opacity-40 disabled:cursor-not-allowed ${
                     activeFx === fx.id
                       ? 'bg-purple-600 text-white shadow-sm'
                       : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
@@ -1599,9 +1603,10 @@ export const DJMixerScreen: React.FC<Props> = ({
           </div>
 
           {/* 10-Band Master EQ Sliders */}
-          <div className="grid grid-cols-10 gap-1 items-center">
+          <div className="grid grid-cols-10 gap-1 items-end justify-items-center py-1">
             {masterEqBands.map((dbVal, idx) => (
-              <div key={eqFreqLabels[idx]} className="flex flex-col items-center">
+              <div key={eqFreqLabels[idx]} className="flex flex-col items-center justify-end gap-1 min-w-0">
+                <span className="text-[8px] font-mono font-bold text-purple-300">{dbVal > 0 ? `+${dbVal}` : dbVal}</span>
                 <input
                   type="range"
                   min={-12}
@@ -1610,16 +1615,14 @@ export const DJMixerScreen: React.FC<Props> = ({
                   value={dbVal}
                   onChange={(e) => {
                     const next = [...masterEqBands];
-                    next[idx] = Number(e.target.value);
+                    next[idx] = snapRangeToStops(Number(e.target.value), -12, 12, 1);
                     setMasterEqBands(next);
                     mainAudioEngine.applyCustomBands(next);
                   }}
-                  className="w-full accent-purple-400 h-1.5 cursor-pointer"
-                  title={`${eqFreqLabels[idx]}Hz: ${dbVal > 0 ? `+${dbVal}` : dbVal} dB`}
+                  className="dj-range-vertical dj-range-master accent-purple-400"
+                  title={`${eqFreqLabels[idx]}Hz • Maximum +12 dB • Center 0 dB • Minimum -12 dB`}
                 />
-                <span className="text-[9px] text-slate-300 font-mono mt-1">
-                  {eqFreqLabels[idx]}
-                </span>
+                <span className="text-[9px] text-slate-300 font-mono">{eqFreqLabels[idx]}</span>
               </div>
             ))}
           </div>
@@ -1635,13 +1638,14 @@ export const DJMixerScreen: React.FC<Props> = ({
               max={1}
               step={0.05}
               value={fxWet}
+              disabled={!hasDspAudio}
               onChange={(e) => {
-                const amt = Number(e.target.value);
+                const amt = snapRangeToStops(Number(e.target.value), 0, 1, 0.05);
                 setFxWet(amt);
-                deckAEngine.setFxAmount(amt);
-                deckBEngine.setFxAmount(amt);
+                if (deckAHasDspAudio) deckAEngine.setFxAmount(amt);
+                if (deckBHasDspAudio) deckBEngine.setFxAmount(amt);
               }}
-              className="flex-1 accent-purple-400 h-2 cursor-pointer"
+              className="flex-1 accent-purple-400 h-2 cursor-pointer disabled:opacity-40"
             />
             <span className="text-[11px] font-mono font-bold text-purple-300 w-9 text-right">
               {Math.round(fxWet * 100)}%
@@ -1789,7 +1793,7 @@ export const DJMixerScreen: React.FC<Props> = ({
                 {isRtlAr ? 'السرعة' : 'TEMPO'}
               </span>
               <button
-                disabled={Boolean(ytVideoIdB)}
+                disabled={Boolean(ytVideoIdB && !pairedAudioB)}
                 onClick={() => {
                   setSpeedB(1);
                   deckBEngine.setPitch(1);
@@ -1806,9 +1810,9 @@ export const DJMixerScreen: React.FC<Props> = ({
               max={1.5}
               step={0.01}
               value={speedB}
-              disabled={Boolean(ytVideoIdB)}
+              disabled={Boolean(ytVideoIdB && !pairedAudioB)}
               onChange={(e) => {
-                const v = Number(e.target.value);
+                const v = snapRangeToStops(Number(e.target.value), 0.5, 1.5, 0.01);
                 setSpeedB(v);
                 deckBEngine.setPitch(v);
               }}
@@ -1926,9 +1930,11 @@ export const DJMixerScreen: React.FC<Props> = ({
                 max={ctrl.max ?? 12}
                 step={1}
                 value={ctrl.val}
+                disabled={ctrl.disabled}
                 onDoubleClick={() => ctrl.set(ctrl.unit === '%' ? 100 : 0)}
-                onChange={(e) => ctrl.set(Number(e.target.value))}
-                className="w-full accent-pink-400 h-2 cursor-pointer"
+                onChange={(e) => ctrl.set(snapRangeToStops(Number(e.target.value), ctrl.min ?? -12, ctrl.max ?? 12, 1))}
+                className="dj-range-vertical accent-pink-400"
+                title={ctrl.unit === 'dB' ? 'Maximum +12 dB • Center 0 dB • Minimum -12 dB' : 'Maximum 100% • Center 50% • Minimum 0%'} 
               />
             </div>
           ))}
