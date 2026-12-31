@@ -848,6 +848,24 @@ export const DJMixerScreen: React.FC<Props> = ({
     };
   }, []);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (ytVideoIdARef.current && !pairedAudioA && ytPlayerARef.current) {
+        const current = ytPlayerARef.current.getCurrentTime?.() || 0;
+        const duration = ytPlayerARef.current.getDuration?.() || 0;
+        if (Number.isFinite(current)) setPosAMs(Math.round(current * 1000));
+        if (Number.isFinite(duration)) setDurAMs(Math.round(duration * 1000));
+      }
+      if (ytVideoIdBRef.current && !pairedAudioB && ytPlayerBRef.current) {
+        const current = ytPlayerBRef.current.getCurrentTime?.() || 0;
+        const duration = ytPlayerBRef.current.getDuration?.() || 0;
+        if (Number.isFinite(current)) setPosBMs(Math.round(current * 1000));
+        if (Number.isFinite(duration)) setDurBMs(Math.round(duration * 1000));
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [ytVideoIdA, ytVideoIdB, pairedAudioA, pairedAudioB]);
+
   // Apply crossfader law to Deck A & Deck B
   useEffect(() => {
     const gainA = crossfader <= 0 ? 1 : Math.max(0, 1 - crossfader);
@@ -1379,7 +1397,7 @@ export const DJMixerScreen: React.FC<Props> = ({
             onChange={(e) => {
               const t = Number(e.target.value);
               setPosAMs(t);
-              deckAEngine.seekTo(t);
+              seekDeck('A', t);
             }}
             className="flex-1 accent-cyan-400 h-2 cursor-pointer"
           />
@@ -1442,7 +1460,7 @@ export const DJMixerScreen: React.FC<Props> = ({
 
           <button
             onClick={() => {
-              deckAEngine.seekTo(0);
+              seekDeck('A', 0);
               setPosAMs(0);
             }}
             className="py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 flex items-center justify-center transition"
@@ -1814,7 +1832,7 @@ export const DJMixerScreen: React.FC<Props> = ({
             onChange={(e) => {
               const t = Number(e.target.value);
               setPosBMs(t);
-              deckBEngine.seekTo(t);
+              seekDeck('B', t);
             }}
             className="flex-1 accent-pink-400 h-2 cursor-pointer"
           />
@@ -1877,7 +1895,7 @@ export const DJMixerScreen: React.FC<Props> = ({
 
           <button
             onClick={() => {
-              deckBEngine.seekTo(0);
+              seekDeck('B', 0);
               setPosBMs(0);
             }}
             className="py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 flex items-center justify-center transition"
