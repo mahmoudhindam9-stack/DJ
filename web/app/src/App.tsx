@@ -62,6 +62,12 @@ function safeDownloadName(value: string): string {
 
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<TabType>('LIBRARY');
+  const [externalDeckLoadRequest, setExternalDeckLoadRequest] = useState<{
+    song: AudioItem;
+    deck: 'A' | 'B';
+    id: string;
+  } | null>(null);
+  const externalDeckLoadRequestSequenceRef = useRef(0);
   const [currentTheme, setCurrentTheme] = useState<AppThemeOption>('DJ_BLUE');
   const [languageMode, setLanguageMode] = useState<LanguageMode>('auto');
   const [isArabic, setIsArabic] = useState<boolean>(() => {
@@ -741,16 +747,16 @@ export const App: React.FC = () => {
     }
   };
 
-  // DJ Deck Routing
-  const handleSendToDeckA = (song: AudioItem) => {
-    deckAEngine.loadTrack(song);
+  // Route every external deck load through DJMixerScreen so paired YouTube
+  // video/audio metadata is preserved instead of loading only the raw audio engine.
+  const queueTrackForDeck = (deck: 'A' | 'B', song: AudioItem) => {
+    const id = String(++externalDeckLoadRequestSequenceRef.current);
+    setExternalDeckLoadRequest({ song, deck, id });
     setActiveTab('DJ_MIXER');
   };
 
-  const handleSendToDeckB = (song: AudioItem) => {
-    deckBEngine.loadTrack(song);
-    setActiveTab('DJ_MIXER');
-  };
+  const handleSendToDeckA = (song: AudioItem) => queueTrackForDeck('A', song);
+  const handleSendToDeckB = (song: AudioItem) => queueTrackForDeck('B', song);
 
   // Radio
   const handlePlayRadioStation = (station: RadioStation) => {
@@ -1187,6 +1193,8 @@ export const App: React.FC = () => {
             isArabic={isArabic}
             onPauseMainPlayer={() => mainAudioEngine.pause()}
             onImportFiles={handleImportFiles}
+            externalLoadRequest={externalDeckLoadRequest}
+            onClearExternalLoad={() => setExternalDeckLoadRequest(null)}
           />
         )}
 
