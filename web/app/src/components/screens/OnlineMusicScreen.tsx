@@ -17,11 +17,13 @@ import {
   Sparkles,
   Users,
   X,
+  Youtube,
 } from 'lucide-react';
 import {
   AlbumatyHomeData,
   AlbumatyLink,
   AlbumatySection,
+  YouTubeVideo,
   downloadOnlineItem,
   downloadOnlineItemAsync,
   onlineMusicService,
@@ -49,7 +51,7 @@ const EMPTY_CATALOG: AlbumatyHomeData = {
   artists: [],
 };
 
-type OnlineSourceTab = 'ALBUMATY' | 'OLDIES' | 'AUDIUS';
+type OnlineSourceTab = 'ALBUMATY' | 'OLDIES' | 'AUDIUS' | 'YOUTUBE';
 type CatalogSubTab = 'SONGS' | 'ARTISTS' | 'ALBUMS' | 'CATEGORIES';
 
 function isSong(url: string): boolean {
@@ -102,6 +104,8 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
   const [activeSection, setActiveSection] = useState<AlbumatySection | null>(null);
   const [sectionHistory, setSectionHistory] = useState<AlbumatySection[]>([]);
   const [audiusTracks, setAudiusTracks] = useState<AudiusTrack[]>([]);
+  const [youtubeVideos, setYoutubeVideos] = useState<YouTubeVideo[]>([]);
+  const [selectedYoutubeVideo, setSelectedYoutubeVideo] = useState<YouTubeVideo | null>(null);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -191,8 +195,10 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
       loadAlbumaty(false);
     } else if (source === 'OLDIES') {
       loadOldies(false);
-    } else {
+    } else if (source === 'AUDIUS') {
       loadAudiusTrending();
+    } else {
+      setYoutubeVideos([]);
     }
   }, [source]);
 
@@ -226,6 +232,7 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
     if (!trimmed) {
       setSearchResults(null);
       if (source === 'AUDIUS') loadAudiusTrending();
+      if (source === 'YOUTUBE') setYoutubeVideos([]);
       return;
     }
 
@@ -246,9 +253,17 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
         if (result.songs.length > 0) setSubTab('SONGS');
         else if (result.artists.length > 0) setSubTab('ARTISTS');
         else if (result.albums.length > 0) setSubTab('ALBUMS');
-      } else {
+      } else if (source === 'AUDIUS') {
         const tracks = await onlineMusicService.searchAudius(trimmed);
         setAudiusTracks(tracks);
+      } else {
+        const videos = await onlineMusicService.searchYouTube(trimmed);
+        setYoutubeVideos(videos);
+        setMessage(
+          videos.length === 0
+            ? (isArabic ? 'لم يتم العثور على نتائج في YouTube.' : 'No YouTube results were found.')
+            : null
+        );
       }
     } catch (error) {
       setErrorMessage(
@@ -485,6 +500,9 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
   }, [activeSection]);
 
   const currentItems = useMemo(() => {
+    if (source === 'YOUTUBE') {
+      return youtubeVideos.map((video) => ({ kind: 'YOUTUBE' as const, video }));
+    }
     if (source === 'AUDIUS') {
       return audiusTracks.map((t) => ({ kind: 'AUDIUS' as const, track: t }));
     }
@@ -510,7 +528,7 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
       return activeCatalog.albums.map((link) => ({ kind: 'SECTION' as const, link }));
     }
     return activeCatalog.categories.map((link) => ({ kind: 'SECTION' as const, link }));
-  }, [source, activeSection, sectionSongs, sectionSublinks, subTab, activeCatalog, audiusTracks]);
+  }, [source, activeSection, sectionSongs, sectionSublinks, subTab, activeCatalog, audiusTracks, youtubeVideos]);
 
   const totalPages = Math.max(1, Math.ceil(currentItems.length / itemsPerPage));
   const safePage = Math.min(currentPage, totalPages);
@@ -638,6 +656,20 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
           >
             Audius
           </button>
+          <button
+            onClick={() => setSource('YOUTUBE')}
+            className="px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all border flex items-center gap-1"
+            style={{
+              backgroundColor:
+                source === 'YOUTUBE' ? themeColors.primary : themeColors.surfaceVariant,
+              borderColor:
+                source === 'YOUTUBE' ? themeColors.primary : themeColors.border,
+              color: source === 'YOUTUBE' ? '#fff' : themeColors.textPrimary,
+            }}
+          >
+            <Youtube className="w-3.5 h-3.5" />
+            YouTube
+          </button>
         </div>
 
         {/* Search & Refresh */}
@@ -650,7 +682,9 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
               placeholder={
-                source === 'OLDIES'
+                source === 'YOUTUBE'
+                  ? (isArabic ? 'ابحث عن أغنية أو فنان على YouTube...' : 'Search YouTube songs or artists...')
+                  : source === 'OLDIES'
                   ? isArabic
                     ? 'ابحث في هبة ميوزيك (الزمن الجميل)...'
                     : 'Search Hiba Music (Oldies)...'
@@ -688,7 +722,8 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
             onClick={() => {
               if (source === 'ALBUMATY') loadAlbumaty(true);
               else if (source === 'OLDIES') loadOldies(true);
-              else loadAudiusTrending();
+              else if (source === 'AUDIUS') loadAudiusTrending();
+              else handleSearch();
             }}
             disabled={loading}
             className="p-1.5 rounded-lg border shrink-0"
@@ -704,7 +739,7 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
       </div>
 
       {/* Category Sub-Tabs for Albumaty / Oldies */}
-      {source !== 'AUDIUS' && (
+      {(source === 'ALBUMATY' || source === 'OLDIES') && (
         <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
           <div className="flex items-center gap-1.5 flex-wrap">
             {activeSection ? (
@@ -838,10 +873,11 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
             )}
           </div>
 
-          {searchResults && (
+          {(searchResults || (source === 'YOUTUBE' && youtubeVideos.length > 0)) && (
             <button
               onClick={() => {
                 setSearchResults(null);
+                setYoutubeVideos([]);
                 setQuery('');
               }}
               className="px-2 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1"
@@ -903,6 +939,49 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
             }}
           >
             {pagedItems.map((entry, idx) => {
+              if (entry.kind === 'YOUTUBE') {
+                const video = entry.video;
+                return (
+                  <div
+                    key={video.id}
+                    className="rounded-xl border p-2 flex items-center gap-2.5 h-[72px]"
+                    style={{
+                      backgroundColor: themeColors.surface,
+                      borderColor: themeColors.border,
+                    }}
+                  >
+                    <div className="w-20 h-12 rounded-lg overflow-hidden shrink-0 bg-black flex items-center justify-center">
+                      {video.thumbnail ? (
+                        <img src={video.thumbnail} alt={video.title} className="w-full h-full object-cover" />
+                      ) : (
+                        <Youtube className="w-6 h-6 text-white" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="font-bold text-xs line-clamp-2" title={video.title}>{video.title}</div>
+                      <div className="text-[10px] opacity-60 truncate">{video.channel}</div>
+                    </div>
+                    <button
+                      onClick={() => setSelectedYoutubeVideo(video)}
+                      className="p-2 rounded-lg text-white shrink-0"
+                      style={{ backgroundColor: themeColors.primary }}
+                      title={isArabic ? 'تشغيل على YouTube' : 'Play on YouTube'}
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                    </button>
+                    <a
+                      href={`https://www.youtube.com/watch?v=${video.id}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="p-2 rounded-lg border shrink-0"
+                      style={{ borderColor: themeColors.border, color: themeColors.textSecondary }}
+                      title={isArabic ? 'فتح في YouTube' : 'Open in YouTube'}
+                    >
+                      <Youtube className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                );
+              }
               if (entry.kind === 'AUDIUS') {
                 const track = entry.track;
                 const audioItem = onlineMusicService.convertAudiusToAudioItem(track);
@@ -1178,6 +1257,43 @@ export const OnlineMusicScreen: React.FC<OnlineMusicScreenProps> = ({
           </button>
         </div>
       </div>
+
+      {selectedYoutubeVideo && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          onClick={() => setSelectedYoutubeVideo(null)}
+        >
+          <div
+            className="w-full max-w-4xl rounded-2xl border p-3 space-y-2"
+            style={{ backgroundColor: themeColors.surface, borderColor: themeColors.border }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="font-bold text-sm truncate">{selectedYoutubeVideo.title}</div>
+                <div className="text-xs opacity-60 truncate">{selectedYoutubeVideo.channel}</div>
+              </div>
+              <button
+                onClick={() => setSelectedYoutubeVideo(null)}
+                className="p-2 rounded-lg border shrink-0"
+                style={{ borderColor: themeColors.border }}
+                aria-label={isArabic ? 'إغلاق' : 'Close'}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="aspect-video overflow-hidden rounded-xl bg-black">
+              <iframe
+                title={selectedYoutubeVideo.title}
+                src={`https://www.youtube-nocookie.com/embed/${selectedYoutubeVideo.id}?autoplay=1&rel=0`}
+                className="w-full h-full"
+                allow="autoplay; encrypted-media; picture-in-picture; web-share"
+                allowFullScreen
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Playlist Picker Modal */}
       {showPlaylistPicker && pendingPlaylistTrack && (
