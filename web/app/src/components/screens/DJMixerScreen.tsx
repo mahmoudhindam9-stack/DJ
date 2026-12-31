@@ -959,20 +959,40 @@ export const DJMixerScreen: React.FC<Props> = ({
       if (linkedVideoId) {
         setYtMetaA(linkedVideo);
         setYtVideoIdA(linkedVideoId);
-        setYtPlayRequestA((request) => request + 1);
+        if (playImmediately) setYtPlayRequestA((request) => request + 1);
         ytPlayerARef.current?.mute();
-        setYtPlayingA(true);
-        setPlayingA(true);
-        void deckAEngine.play();
-        void cloudSyncService.claimWebAudioOutput({
-          isPlaying: true,
-          currentTrack: item,
-          positionMs: 0
-        });
+        setYtPlayingA(false);
+        setPlayingA(false);
+        if (playImmediately) {
+          void deckAEngine.play().then((started) => {
+            setYtPlayingA(started);
+            setPlayingA(started);
+            if (!started) {
+              setYtSearchError(isRtlAr
+                ? 'تعذر تشغيل الصوت في Deck A. تحقق من رابط البث أو جرّب نسخة صوتية أخرى.'
+                : 'Deck A could not start the audio stream. Check the stream URL or try another audio version.');
+              return;
+            }
+            void cloudSyncService.claimWebAudioOutput({ isPlaying: true, currentTrack: item, positionMs: deckAEngine.currentTimeMs });
+          });
+        }
       } else {
         setYtVideoIdA(null);
         setYtMetaA(null);
         setYtPlayingA(false);
+        setPlayingA(false);
+        if (playImmediately) {
+          void deckAEngine.play().then((started) => {
+            setPlayingA(started);
+            if (!started) {
+              setYtSearchError(isRtlAr
+                ? 'تعذر تشغيل الصوت في Deck A. تحقق من رابط البث أو جرّب نسخة صوتية أخرى.'
+                : 'Deck A could not start the audio stream. Check the stream URL or try another audio version.');
+              return;
+            }
+            void cloudSyncService.claimWebAudioOutput({ isPlaying: true, currentTrack: item, positionMs: deckAEngine.currentTimeMs });
+          });
+        }
       }
     } else {
       if (!linkedVideoId) ytPlayerBRef.current?.stopVideo();
@@ -987,20 +1007,40 @@ export const DJMixerScreen: React.FC<Props> = ({
       if (linkedVideoId) {
         setYtMetaB(linkedVideo);
         setYtVideoIdB(linkedVideoId);
-        setYtPlayRequestB((request) => request + 1);
+        if (playImmediately) setYtPlayRequestB((request) => request + 1);
         ytPlayerBRef.current?.mute();
-        setYtPlayingB(true);
-        setPlayingB(true);
-        void deckBEngine.play();
-        void cloudSyncService.claimWebAudioOutput({
-          isPlaying: true,
-          currentTrack: item,
-          positionMs: 0
-        });
+        setYtPlayingB(false);
+        setPlayingB(false);
+        if (playImmediately) {
+          void deckBEngine.play().then((started) => {
+            setYtPlayingB(started);
+            setPlayingB(started);
+            if (!started) {
+              setYtSearchError(isRtlAr
+                ? 'تعذر تشغيل الصوت في Deck B. تحقق من رابط البث أو جرّب نسخة صوتية أخرى.'
+                : 'Deck B could not start the audio stream. Check the stream URL or try another audio version.');
+              return;
+            }
+            void cloudSyncService.claimWebAudioOutput({ isPlaying: true, currentTrack: item, positionMs: deckBEngine.currentTimeMs });
+          });
+        }
       } else {
         setYtVideoIdB(null);
         setYtMetaB(null);
         setYtPlayingB(false);
+        setPlayingB(false);
+        if (playImmediately) {
+          void deckBEngine.play().then((started) => {
+            setPlayingB(started);
+            if (!started) {
+              setYtSearchError(isRtlAr
+                ? 'تعذر تشغيل الصوت في Deck B. تحقق من رابط البث أو جرّب نسخة صوتية أخرى.'
+                : 'Deck B could not start the audio stream. Check the stream URL or try another audio version.');
+              return;
+            }
+            void cloudSyncService.claimWebAudioOutput({ isPlaying: true, currentTrack: item, positionMs: deckBEngine.currentTimeMs });
+          });
+        }
       }
     }
     setPickerDeck(null);
@@ -1087,13 +1127,20 @@ export const DJMixerScreen: React.FC<Props> = ({
         player?.mute();
         if (player) player.playVideo();
         else requestVideoLoad((request) => request + 1);
-        void engine.play();
-        setVideoPlaying(true);
-        setDeckPlaying(true);
-        void cloudSyncService.claimWebAudioOutput({
-          isPlaying: true,
-          currentTrack: engine.currentTrack,
-          positionMs: engine.currentTimeMs
+        void engine.play().then((started) => {
+          setVideoPlaying(started);
+          setDeckPlaying(started);
+          if (!started) {
+            setYtSearchError(isRtlAr
+              ? `تعذر تشغيل الصوت المرتبط بفيديو YouTube في Deck ${deck}. تحقق من اتصال البث أو جرّب نسخة أخرى.`
+              : `The matched audio for Deck ${deck} could not start. Check the stream connection or try another version.`);
+            return;
+          }
+          void cloudSyncService.claimWebAudioOutput({
+            isPlaying: true,
+            currentTrack: engine.currentTrack,
+            positionMs: engine.currentTimeMs
+          });
         });
       }
       return;
