@@ -1234,7 +1234,7 @@ export const DJMixerScreen: React.FC<Props> = ({
           <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-400">
             <span>{isRtlAr ? 'الجودة الحالية' : 'Current quality'}: {formatYouTubeQuality(ytQualityA)}</span>
             <span>{isRtlAr ? 'لتغييرها: ⚙ داخل الفيديو ← الجودة' : 'Change via ⚙ in the video → Quality'}</span>
-          </div>}
+          </div>
         </div>
         {/* Deck A Jog Wheel + Pitch/Tempo Fader */}
         <div className="flex items-center justify-around gap-3 py-1 flex-1 min-h-[140px]">
@@ -1674,7 +1674,7 @@ export const DJMixerScreen: React.FC<Props> = ({
           <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-400">
             <span>{isRtlAr ? 'الجودة الحالية' : 'Current quality'}: {formatYouTubeQuality(ytQualityB)}</span>
             <span>{isRtlAr ? 'لتغييرها: ⚙ داخل الفيديو ← الجودة' : 'Change via ⚙ in the video → Quality'}</span>
-          </div>}
+          </div>
         </div>
         {/* Deck B Jog Wheel + Pitch/Tempo Fader */}
         <div className="flex items-center justify-around gap-3 py-1 flex-1 min-h-[140px]">
