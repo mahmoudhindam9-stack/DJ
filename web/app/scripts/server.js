@@ -2069,34 +2069,80 @@ async function handleApi(req, res) {
         return true;
       }
 
+      const apiKey = String(process.env.YOUTUBE_API_KEY || '').trim();
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 10000);
+      const timeout = setTimeout(() => controller.abort(), 12000);
       try {
-        const canonicalUrl = 'https://www.youtube.com/watch?v=' + videoId;
-        const endpoint = new URL('https://www.youtube.com/oembed');
-        endpoint.search = new URLSearchParams({ url: canonicalUrl, format: 'json' }).toString();
-        const ytRes = await fetch(endpoint, { signal: controller.signal, headers: { Accept: 'application/json' } });
-        const details = await ytRes.json().catch(() => ({}));
-        if (!ytRes.ok) {
-          sendJson(res, ytRes.status === 404 ? 404 : 502, {
-            ok: false,
-            error: ytRes.status === 404
-              ? 'YouTube video was not found, is private, or is unavailable.'
-              : (details?.error || 'YouTube video details could not be loaded.')
+        let item = null;
+        let dataApiError = '';
+
+        // Prefer the official YouTube Data API for title, channel, thumbnail,
+        // publication date and duration. Keep oEmbed as a no-key fallback.
+        if (apiKey) {
+          const detailsEndpoint = new URL('https://youtube.googleapis.com/youtube/v3/videos');
+          detailsEndpoint.search = new URLSearchParams({
+            part: 'snippet,contentDetails,statistics',
+            id: videoId,
+            key: apiKey
+          }).toString();
+          const detailsRes = await fetch(detailsEndpoint, {
+            signal: controller.signal,
+            headers: { Accept: 'application/json' }
           });
-          return true;
+          const detailsData = await detailsRes.json().catch(() => ({}));
+          if (detailsRes.ok && Array.isArray(detailsData.items) && detailsData.items.length > 0) {
+            const details = detailsData.items[0];
+            item = {
+              id: videoId,
+              title: String(details.snippet?.title || 'YouTube video'),
+              channel: String(details.snippet?.channelTitle || 'YouTube'),
+              thumbnail: String(details.snippet?.thumbnails?.high?.url || details.snippet?.thumbnails?.medium?.url || details.snippet?.thumbnails?.default?.url || ''),
+              publishedAt: String(details.snippet?.publishedAt || ''),
+              duration: String(details.contentDetails?.duration || ''),
+              viewCount: String(details.statistics?.viewCount || '')
+            };
+          } else if (!detailsRes.ok) {
+            dataApiError = String(detailsData?.error?.message || 'YouTube Data API metadata lookup failed.');
+          }
         }
 
-        sendJson(res, 200, { ok: true, item: {
-          id: videoId,
-          title: String(details.title || 'YouTube video'),
-          channel: String(details.author_name || 'YouTube'),
-          thumbnail: String(details.thumbnail_url || ''),
-          publishedAt: '',
-          duration: ''
-        }});
+        if (!item) {
+          const canonicalUrl = 'https://www.youtube.com/watch?v=' + videoId;
+          const endpoint = new URL('https://www.youtube.com/oembed');
+          endpoint.search = new URLSearchParams({ url: canonicalUrl, format: 'json' }).toString();
+          const ytRes = await fetch(endpoint, {
+            signal: controller.signal,
+            headers: { Accept: 'application/json' }
+          });
+          const details = await ytRes.json().catch(() => ({}));
+          if (!ytRes.ok) {
+            sendJson(res, ytRes.status === 404 ? 404 : 502, {
+              ok: false,
+              error: ytRes.status === 404
+                ? 'YouTube video was not found, is private, or is unavailable.'
+                : (dataApiError || details?.error || 'YouTube video details could not be loaded.')
+            });
+            return true;
+          }
+          item = {
+            id: videoId,
+            title: String(details.title || 'YouTube video'),
+            channel: String(details.author_name || 'YouTube'),
+            thumbnail: String(details.thumbnail_url || ('https://i.ytimg.com/vi/' + videoId + '/hqdefault.jpg')),
+            publishedAt: '',
+            duration: '',
+            viewCount: ''
+          };
+        }
+
+        sendJson(res, 200, { ok: true, item });
       } catch (error) {
-        sendJson(res, 502, { ok: false, error: error?.name === 'AbortError' ? 'YouTube video lookup timed out.' : (error?.message || 'YouTube video lookup failed.') });
+        sendJson(res, 502, {
+          ok: false,
+          error: error?.name === 'AbortError'
+            ? 'YouTube video lookup timed out.'
+            : (error?.message || 'YouTube video lookup failed.')
+        });
       } finally {
         clearTimeout(timeout);
       }
