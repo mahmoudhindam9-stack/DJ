@@ -1175,6 +1175,7 @@ export const DJMixerScreen: React.FC<Props> = ({
                       <>
                         <button type="button" onClick={() => assignYouTubeToDeck('A', item)} className="px-2 py-1 rounded bg-cyan-600/25 text-cyan-200 text-[10px] font-bold">Load A</button>
                         <button type="button" onClick={() => assignYouTubeToDeck('B', item)} className="px-2 py-1 rounded bg-pink-600/25 text-pink-200 text-[10px] font-bold">Load B</button>
+                        <button type="button" onClick={() => void findYouTubeAudioMatch(item)} className="px-2 py-1 rounded bg-purple-600/25 text-purple-200 text-[10px] font-bold">{isRtlAr ? 'صوت + مؤثرات' : 'Find DSP audio'}</button>
                       </>
                     ) : (
                       <button type="button" onClick={() => selectYouTubeResult(item)} className="px-2 py-1 rounded bg-red-600/25 hover:bg-red-600/40 text-red-200 text-[10px] font-bold">
@@ -1185,6 +1186,47 @@ export const DJMixerScreen: React.FC<Props> = ({
                 </div>
               </div>
             ))}
+          </div>
+        )}
+        {ytSearchError && (
+          <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-xs text-amber-200" role="status">
+            {ytSearchError}
+          </div>
+        )}
+        {ytMatchVideo && (
+          <div className="mt-3 rounded-xl border border-cyan-500/30 bg-slate-950/80 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold text-white">{isRtlAr ? 'صوت قابل للمؤثرات مع فيديو YouTube' : 'DSP audio match + YouTube video'}</div>
+                <div className="text-[11px] text-slate-400 truncate">{ytMatchVideo.title} · {ytMatchVideo.channel}</div>
+              </div>
+              <button type="button" onClick={() => { setYtMatchVideo(null); setYtAudioMatches([]); }} className="rounded-md px-2 py-1 text-[10px] font-bold text-slate-300 hover:bg-slate-800">
+                {isRtlAr ? 'إغلاق' : 'Close'}
+              </button>
+            </div>
+            <div className="text-[10px] leading-relaxed text-slate-400">
+              {isRtlAr
+                ? 'الصوت الأصلي داخل YouTube لا يمكن تمريره عبر مؤثرات المتصفح. اختر نسخة صوتية مطابقة من Audius؛ سيظل فيديو YouTube ظاهرًا وصامتًا بينما يعمل الصوت المختار عبر EQ وEcho وReverb والمؤثرات.'
+                : 'The original YouTube audio cannot pass through browser DSP. Choose a matching Audius audio version: the YouTube video stays visible and muted while the selected audio runs through EQ, Echo, Reverb and FX.'}
+            </div>
+            {ytAudioMatchesLoading ? (
+              <div className="py-3 text-center text-xs text-cyan-200">{isRtlAr ? 'جاري البحث عن نسخة صوتية...' : 'Searching for a playable audio match...'}</div>
+            ) : ytAudioMatches.length > 0 ? (
+              <div className="space-y-2">
+                {ytAudioMatches.map((track) => (
+                  <div key={track.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 p-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-bold text-white">{track.title}</div>
+                      <div className="truncate text-[10px] text-slate-400">{track.artist} · {formatMs(track.duration)}</div>
+                    </div>
+                    <button type="button" onClick={() => rememberYouTubeMatchOnDeck('A', track)} className="rounded-md bg-cyan-600/25 px-2.5 py-1.5 text-[10px] font-extrabold text-cyan-200 border border-cyan-500/40">Load A + Video</button>
+                    <button type="button" onClick={() => rememberYouTubeMatchOnDeck('B', track)} className="rounded-md bg-pink-600/25 px-2.5 py-1.5 text-[10px] font-extrabold text-pink-200 border border-pink-500/40">Load B + Video</button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="py-2 text-[11px] text-slate-500">{isRtlAr ? 'لم يتم العثور على نسخة. تحقق من عنوان الأغنية أو جرّب البحث باسم الفنان.' : 'No playable match found. Try searching with the artist name or a shorter title.'}</div>
+            )}
           </div>
         )}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2">
